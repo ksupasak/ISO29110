@@ -89,6 +89,7 @@ export default async function ProjectOverviewPage({ params }: PageProps<"/projec
               <tr>
                 <th scope="col">ชื่อ-สกุล</th>
                 <th scope="col" className="d-none d-md-table-cell">ตำแหน่ง</th>
+                <th scope="col" className="d-none d-md-table-cell">หน่วยงาน</th>
                 <th scope="col">บทบาท</th>
                 {showRate && <th scope="col" className="text-end d-none d-md-table-cell">อัตรา/วัน</th>}
                 {canManage && <th scope="col" className="table-actions" />}
@@ -99,6 +100,7 @@ export default async function ProjectOverviewPage({ params }: PageProps<"/projec
                 <tr key={m.id}>
                   <td className="fw-medium text-nowrap">{m.fullName}</td>
                   <td className="d-none d-md-table-cell">{m.position ?? "-"}</td>
+                  <td className="d-none d-md-table-cell">{m.organizationName ?? "-"}</td>
                   <td>
                     <span className="d-flex flex-wrap gap-1">
                       {ROLE_ORDER.filter((r) => m.roles.includes(r)).map((r) => (

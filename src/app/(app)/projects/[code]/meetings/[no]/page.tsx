@@ -4,7 +4,7 @@ import type { MeetingItemKind } from "@prisma/client";
 import { requireUser } from "@/lib/auth/current-user";
 import { can, getActor } from "@/lib/authz";
 import { formatThaiDate } from "@/lib/dates";
-import { ROLE_LABEL } from "@/lib/labels";
+import { ROLE_LABEL, withOrganization } from "@/lib/labels";
 import { getProjectByCode } from "@/features/projects/service";
 import { listMembers } from "@/features/members/service";
 import { listPlan } from "@/features/plan/service";
@@ -72,10 +72,11 @@ export default async function MeetingDetailPage({ params }: PageProps<"/projects
     userId: m.userId,
     fullName: m.fullName,
     position: m.position ?? "",
+    organization: m.organizationName ?? "",
     roleLabel: ROLE_LABEL[m.primaryRole],
   }));
-  const ownerOptions = members.map((m) => ({ id: m.userId, label: m.fullName }));
-  const assigneeOptions = members.filter((m) => m.roles.some((r) => r !== "VIEWER")).map((m) => ({ id: m.userId, label: m.fullName }));
+  const ownerOptions = members.map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }));
+  const assigneeOptions = members.filter((m) => m.roles.some((r) => r !== "VIEWER")).map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }));
   const taskOptions = plan.tasks.map((t) => ({ id: t.id, label: `${t.code} ${t.title}` }));
   const people = members.map((m) => `${m.fullName} (${m.position ?? ROLE_LABEL[m.primaryRole]})`);
   const previousOptions = meetings.filter((m) => m.id !== meeting.id).map((m) => ({ id: m.id, label: `${m.code} ${m.topic}` }));

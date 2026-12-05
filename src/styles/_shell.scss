@@ -241,12 +241,27 @@ $topbar-height: 4rem;
   border-radius: 50%;
 }
 
-.user-menu-name {
+.user-menu-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+  text-align: start;
+}
+
+.user-menu-name,
+.user-menu-org {
   min-width: 0;
   overflow: hidden;
-  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.user-menu-name { font-weight: 500; }
+
+.user-menu-org {
+  font-size: .75rem;
+  color: $gray-600;
 }
 
 .app-content {

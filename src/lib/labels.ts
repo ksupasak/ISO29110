@@ -2,6 +2,7 @@ import type {
   MeetingItemKind,
   MeetingStatus,
   OpenIssueStatus,
+  OrgKind,
   ProjectRole,
   ProjectStatus,
   RequirementStatus,
@@ -26,6 +27,16 @@ export const ROLE_LABEL: Record<ProjectRole, string> = {
   QA: "ผู้ทดสอบ",
   VIEWER: "ผู้ดูข้อมูล",
 };
+
+export const ORG_KIND_LABEL: Record<OrgKind, string> = {
+  COMPANY: "บริษัท",
+  CUSTOMER: "ลูกค้า",
+};
+
+/** Picker label for a person: "ชื่อ — หน่วยงาน" when they have an organization, else just the name. */
+export function withOrganization(fullName: string, organizationName: string | null): string {
+  return organizationName ? `${fullName} — ${organizationName}` : fullName;
+}
 
 export const ROLE_ORDER: readonly ProjectRole[] = ["PM", "TL", "AN", "PR", "QA", "VIEWER"];
 

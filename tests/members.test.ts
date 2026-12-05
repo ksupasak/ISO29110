@@ -176,8 +176,8 @@ describe("listAssignableUsers", () => {
     await mkUser("USER", false);
     const asPm = await listAssignableUsers(pm, projectId);
     expect(asPm.map((u) => u.id).sort()).toEqual([admin.id, outsider.id].sort());
-    expect(asPm[0]).toEqual({ id: expect.any(String), fullName: expect.any(String), position: expect.any(String) });
-    expect(Object.keys(asPm[0]).sort()).toEqual(["fullName", "id", "position"]);
+    expect(asPm[0]).toEqual({ id: expect.any(String), fullName: expect.any(String), position: expect.any(String), organizationName: null });
+    expect(Object.keys(asPm[0]).sort()).toEqual(["fullName", "id", "organizationName", "position"]);
     expect(await listAssignableUsers(admin, projectId)).toHaveLength(2);
     expect(await listAssignableUsers(analyst, projectId)).toEqual([]);
     expect(await listAssignableUsers(outsider, projectId)).toEqual([]);

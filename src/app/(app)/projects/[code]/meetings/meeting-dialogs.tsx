@@ -17,13 +17,13 @@ import {
 import { FormDialog } from "@/components/form-dialog";
 import { FileField, FloatingField, FloatingSelect, FloatingTextarea } from "@/components/form-fields";
 import { Icon } from "@/components/icon";
-import { MEETING_ITEM_KIND_LABEL, OPEN_ISSUE_STATUS_LABEL } from "@/lib/labels";
+import { MEETING_ITEM_KIND_LABEL, OPEN_ISSUE_STATUS_LABEL, withOrganization } from "@/lib/labels";
 import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/lib/upload-limits";
 import { MEETING_ATTACHMENT_KIND_LABEL, type ItemFormValue, type MeetingHeaderValue } from "./form-values";
 
 type State = { error?: string; ok?: boolean; values?: Record<string, string> };
 type Option = { id: string; label: string };
-export type MemberOption = { userId: string; fullName: string; position: string; roleLabel: string };
+export type MemberOption = { userId: string; fullName: string; position: string; organization: string; roleLabel: string };
 
 function Opt({ options, empty }: { options: Option[]; empty: string }) {
   return (
@@ -191,6 +191,7 @@ function AttendeeFields({ v, attendee, members }: { v: Record<string, string>; a
   const [userId, setUserId] = useState(init("userId"));
   const [fullName, setFullName] = useState(init("fullName"));
   const [position, setPosition] = useState(init("position"));
+  const [organization, setOrganization] = useState(init("organization"));
   const [projectRole, setProjectRole] = useState(init("projectRole"));
   return (
     <>
@@ -205,18 +206,19 @@ function AttendeeFields({ v, attendee, members }: { v: Record<string, string>; a
           if (m) {
             setFullName(m.fullName);
             setPosition(m.position);
+            setOrganization(m.organization);
             setProjectRole(m.roleLabel);
           }
         }}
       >
         <option value="">บุคคลภายนอก (พิมพ์ชื่อ)</option>
         {members.map((m) => (
-          <option key={m.userId} value={m.userId}>{m.fullName}</option>
+          <option key={m.userId} value={m.userId}>{withOrganization(m.fullName, m.organization || null)}</option>
         ))}
       </FloatingSelect>
       <FloatingField id="fullName" label="ชื่อ-สกุล" required={!userId} value={fullName} onChange={(e) => setFullName(e.target.value)} />
       <FloatingField id="position" label="ตำแหน่ง" value={position} onChange={(e) => setPosition(e.target.value)} />
-      <FloatingField id="organization" label="หน่วยงาน" defaultValue={init("organization")} />
+      <FloatingField id="organization" label="หน่วยงาน" value={organization} onChange={(e) => setOrganization(e.target.value)} />
       <FloatingField id="projectRole" label="บทบาทในโครงการ" value={projectRole} onChange={(e) => setProjectRole(e.target.value)} />
       <FloatingSelect id="present" label="การเข้าร่วม" defaultValue={v.present ?? (attendee && !attendee.present ? "false" : "true")}>
         <option value="true">เข้าร่วม</option>

@@ -16,7 +16,7 @@ function toState(r: { ok: true } | { ok: false; error: string }, formData: FormD
     return { ok: true };
   }
   const values = Object.fromEntries(
-    ["username", "fullName", "position", "systemRole"].map((k) => [k, formText(formData, k)]),
+    ["username", "fullName", "position", "systemRole", "organizationId"].map((k) => [k, formText(formData, k)]),
   );
   return { error: r.error, values };
 }
@@ -34,6 +34,7 @@ export async function createUserAction(_prev: UserFormState, formData: FormData)
       position: formText(formData, "position"),
       password: formText(formData, "password"),
       systemRole: role(formData),
+      organizationId: formText(formData, "organizationId") || null,
     }),
     formData,
   );
@@ -46,6 +47,7 @@ export async function updateUserAction(_prev: UserFormState, formData: FormData)
       fullName: formText(formData, "fullName"),
       position: formText(formData, "position"),
       systemRole: role(formData),
+      organizationId: formText(formData, "organizationId") || null,
     }),
     formData,
   );

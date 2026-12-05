@@ -251,7 +251,11 @@ async function canManage(user: User, projectId: string): Promise<boolean> {
 async function memberOf(projectId: string, userId: string) {
   return prisma.projectMember.findUnique({
     where: { projectId_userId: { projectId, userId } },
-    select: { roles: true, primaryRole: true, user: { select: { fullName: true, position: true } } },
+    select: {
+      roles: true,
+      primaryRole: true,
+      user: { select: { fullName: true, position: true, organization: { select: { name: true } } } },
+    },
   });
 }
 
@@ -453,7 +457,10 @@ export async function deleteMeeting(user: User, meetingId: string): Promise<Acti
 
 type AttendeeData = Omit<z.output<typeof attendeeSchema>, "fullName"> & { fullName: string };
 
-/** A member attendee gets name, position and primary-role label filled in where none was typed. */
+/**
+ * A member attendee gets name, position, organization and primary-role label filled in where none was typed
+ * (position, organization and role only when adding; an edit keeps what the form sends).
+ */
 async function resolveAttendee(
   projectId: string,
   input: AttendeeInput,
@@ -472,6 +479,7 @@ async function resolveAttendee(
     ...a,
     fullName: a.fullName ?? member.user.fullName,
     position: a.position ?? (selfId ? null : member.user.position),
+    organization: a.organization ?? (selfId ? null : (member.user.organization?.name ?? null)),
     projectRole: a.projectRole ?? (selfId ? null : ROLE_LABEL[member.primaryRole]),
   });
 }

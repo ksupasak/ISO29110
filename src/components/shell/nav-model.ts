@@ -29,6 +29,7 @@ export function navSections(pathname: string, isAdmin: boolean): NavSection[] {
   ];
   if (isAdmin) {
     main.push({ href: "/admin/users", label: "ผู้ใช้งาน", icon: "group", active: within(pathname, "/admin/users") });
+    main.push({ href: "/admin/organizations", label: "หน่วยงาน", icon: "apartment", active: within(pathname, "/admin/organizations") });
     main.push({ href: "/admin/ai", label: "ตั้งค่า AI", icon: "smart_toy", active: within(pathname, "/admin/ai") });
     main.push({ href: "/admin/templates", label: "Template", icon: "folder_copy", active: within(pathname, "/admin/templates") });
   }
@@ -64,7 +65,9 @@ const TRACE_TITLE = "การอ้างอิง";
 export function breadcrumbs(pathname: string): Crumb[] {
   if (within(pathname, "/admin/users")) return [{ label: "ผู้ใช้งาน" }];
   if (within(pathname, "/admin/ai")) return [{ label: "ตั้งค่า AI" }];
+  if (within(pathname, "/admin/organizations")) return [{ label: "หน่วยงาน" }];
   if (within(pathname, "/account/password")) return [{ label: "เปลี่ยนรหัสผ่าน" }];
+  if (within(pathname, "/account/organization")) return [{ label: "หน่วยงานของฉัน" }];
   if (within(pathname, "/admin/templates")) return [{ label: "Template" }];
   if (within(pathname, "/projects/new")) return [{ label: "โครงการ", href: "/" }, { label: "สร้างโครงการ" }];
   const code = projectCode(pathname);

@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/current-user";
 import { can, canUpdateTaskProgress, getActor } from "@/lib/authz";
 import { formatThaiDate } from "@/lib/dates";
-import { TASK_KIND_LABEL } from "@/lib/labels";
+import { TASK_KIND_LABEL, withOrganization } from "@/lib/labels";
 import { getProjectByCode } from "@/features/projects/service";
 import { listMembers } from "@/features/members/service";
 import { getTask, listPlan } from "@/features/plan/service";
@@ -77,7 +77,7 @@ export default async function TaskDetailPage({ params }: PageProps<"/projects/[c
                 <TaskDialog
                   projectId={project.id}
                   task={taskFormValue(task)}
-                  members={members.map((m) => ({ id: m.userId, label: m.fullName }))}
+                  members={members.map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }))}
                   milestones={plan.milestones.map((m) => ({ id: m.id, label: `${m.code} ${m.name}` }))}
                   parents={selectableParents(plan.tasks, task.id).map((t) => ({ id: t.id, label: `${t.code} ${t.title}` }))}
                 />

@@ -8,7 +8,7 @@ import { SidebarBrand, SidebarNav } from "./sidebar-nav";
 import { UserMenu } from "./user-menu";
 
 /** Admin layout: fixed sidebar on large screens, offcanvas menu below 992 px, topbar with breadcrumbs and user menu. */
-export function AppShell({ user, children }: { user: { fullName: string; isAdmin: boolean }; children: React.ReactNode }) {
+export function AppShell({ user, children }: { user: { fullName: string; organizationName: string | null; isAdmin: boolean }; children: React.ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuId = useId();
   const closeMenu = () => setMenuOpen(false);
@@ -32,7 +32,7 @@ export function AppShell({ user, children }: { user: { fullName: string; isAdmin
             <Icon name="menu" />
           </button>
           <Breadcrumbs />
-          <UserMenu fullName={user.fullName} />
+          <UserMenu fullName={user.fullName} organizationName={user.organizationName} />
         </header>
         <main className="app-content">{children}</main>
       </div>

@@ -41,6 +41,8 @@ model User {
   position           String?
   systemRole         SystemRole        @default(USER)
   active             Boolean           @default(true)
+  organizationId     String?
+  organization       Organization?     @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
   memberships        ProjectMember[]
@@ -52,6 +54,23 @@ model User {
   approvedMeetings   Meeting[]
   meetingAttendances MeetingAttendee[]
   meetingItems       MeetingItem[]
+
+  @@index([organizationId])
+}
+
+enum OrgKind {
+  COMPANY
+  CUSTOMER
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  kind      OrgKind  @default(COMPANY)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  users     User[]
 }
 
 model Session {
