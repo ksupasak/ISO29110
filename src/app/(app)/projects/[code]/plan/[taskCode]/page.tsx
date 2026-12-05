@@ -40,7 +40,7 @@ export default async function TaskDetailPage({ params }: PageProps<"/projects/[c
     : [[], []];
 
   // getTask above already checked that the user can view this project.
-  const issues = await listIssuesForTask(task.id);
+  const issues = await listIssuesForTask(user, task.id);
 
   const days = (n: number | null) => (n === null ? "-" : `${n} วัน`);
   const facts: [string, React.ReactNode][] = [

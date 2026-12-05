@@ -10,6 +10,7 @@ import {
   createMeetingAction,
   createTaskFromIssueAction,
   linkIssueToTaskAction,
+  setSignersAction,
   updateAttendeeAction,
   updateItemAction,
   updateMeetingAction,
@@ -17,7 +18,13 @@ import {
 import { FormDialog } from "@/components/form-dialog";
 import { FileField, FloatingField, FloatingSelect, FloatingTextarea } from "@/components/form-fields";
 import { Icon } from "@/components/icon";
-import { MEETING_ITEM_KIND_LABEL, OPEN_ISSUE_STATUS_LABEL, withOrganization } from "@/lib/labels";
+import {
+  MEETING_ITEM_KIND_LABEL,
+  MEETING_TYPE_LABEL,
+  OPEN_ISSUE_STATUS_LABEL,
+  PRIVATE_MEETING_HELP,
+  withOrganization,
+} from "@/lib/labels";
 import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/lib/upload-limits";
 import { MEETING_ATTACHMENT_KIND_LABEL, type ItemFormValue, type MeetingHeaderValue } from "./form-values";
 
@@ -38,6 +45,23 @@ function Opt({ options, empty }: { options: Option[]; empty: string }) {
 
 // ---------- meetings ----------
 
+const MEETING_TYPES = ["INTERNAL", "EXTERNAL", "PRIVATE"] as const;
+
+/** "ประเภทการประชุม" select; choosing ส่วนตัว shows who will see the meeting. */
+function MeetingTypeSelect({ initial }: { initial: string }) {
+  const [type, setType] = useState(initial || "INTERNAL");
+  return (
+    <div>
+      <FloatingSelect id="type" label="ประเภทการประชุม" value={type} onChange={(e) => setType(e.target.value)}>
+        {MEETING_TYPES.map((t) => (
+          <option key={t} value={t}>{MEETING_TYPE_LABEL[t]}</option>
+        ))}
+      </FloatingSelect>
+      {type === "PRIVATE" && <div className="form-text">{PRIVATE_MEETING_HELP}</div>}
+    </div>
+  );
+}
+
 export function CreateMeetingDialog({ projectId, projectCode, meetings }: { projectId: string; projectCode: string; meetings: Option[] }) {
   const router = useRouter();
   const action = async (prev: State, fd: FormData): Promise<State> => {
@@ -52,6 +76,7 @@ export function CreateMeetingDialog({ projectId, projectCode, meetings }: { proj
           <input type="hidden" name="projectId" value={projectId} />
           <FloatingField id="topic" label="หัวข้อ" required defaultValue={v.topic ?? ""} />
           <FloatingField id="meetingDate" label="วันที่" type="date" required defaultValue={v.meetingDate ?? ""} />
+          <MeetingTypeSelect initial={v.type ?? "INTERNAL"} />
           <div>
             <FloatingSelect key={`prev-${v.previousId ?? ""}`} id="previousId" label="การประชุมครั้งก่อน" defaultValue={v.previousId ?? ""}>
               <Opt options={meetings} empty="ไม่มี" />
@@ -96,6 +121,7 @@ export function MeetingFieldsDialog({
               <>
                 <FloatingField id="topic" label="หัวข้อการประชุม" required defaultValue={val("topic")} />
                 <FloatingField id="meetingDate" label="วันที่ประชุม" type="date" required defaultValue={val("meetingDate")} />
+                <MeetingTypeSelect initial={val("type")} />
                 <div className="row g-2">
                   <div className="col-6"><FloatingField id="startTime" label="เวลาเริ่ม" type="time" defaultValue={val("startTime")} /></div>
                   <div className="col-6"><FloatingField id="endTime" label="เวลาสิ้นสุด" type="time" defaultValue={val("endTime")} /></div>
@@ -241,6 +267,40 @@ export function AttendeeDialog({ meetingId, attendee, members }: { meetingId: st
         <>
           {attendee ? <input type="hidden" name="attendeeId" value={attendee.id} /> : <input type="hidden" name="meetingId" value={meetingId} />}
           <AttendeeFields v={v} attendee={attendee} members={members} />
+        </>
+      )}
+    </FormDialog>
+  );
+}
+
+// ---------- signers ----------
+
+export type SignerOption = { id: string; label: string };
+
+/** The two signers of the record, chosen from the present attendees; an empty choice leaves the slot open. */
+export function SignersDialog({
+  meetingId,
+  signer1Id,
+  signer2Id,
+  options,
+}: {
+  meetingId: string;
+  signer1Id: string;
+  signer2Id: string;
+  options: SignerOption[];
+}) {
+  return (
+    <FormDialog title="เลือกผู้ลงนาม" trigger="เลือกผู้ลงนาม" triggerIcon="edit" iconOnly action={setSignersAction}>
+      {(v) => (
+        <>
+          <input type="hidden" name="meetingId" value={meetingId} />
+          <FloatingSelect key={`s1-${v.signer1Id ?? ""}`} id="signer1Id" label="ผู้ลงนามคนที่ 1" defaultValue={v.signer1Id ?? signer1Id}>
+            <Opt options={options} empty="ยังไม่เลือก" />
+          </FloatingSelect>
+          <FloatingSelect key={`s2-${v.signer2Id ?? ""}`} id="signer2Id" label="ผู้ลงนามคนที่ 2" defaultValue={v.signer2Id ?? signer2Id}>
+            <Opt options={options} empty="ยังไม่เลือก" />
+          </FloatingSelect>
+          <p className="small text-body-secondary mb-0">เลือกได้เฉพาะผู้เข้าร่วมที่มาประชุม</p>
         </>
       )}
     </FormDialog>

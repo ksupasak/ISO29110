@@ -4,7 +4,7 @@ import { can, getActor } from "@/lib/authz";
 import { fail, ok, type ActionResult } from "@/lib/result";
 import { deleteFile, saveFile } from "@/lib/storage";
 import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/lib/upload-limits";
-import { MEETING_ENTITY } from "@/features/meetings/service";
+import { MEETING_ENTITY, findVisibleMeeting } from "@/features/meetings/service";
 import { PHASES, WP_CATALOG, getWp, isFinalStatus, type Phase, type WpDef } from "@/lib/wp-catalog";
 
 const FORBIDDEN = "ไม่มีสิทธิ์ดำเนินการ";
@@ -147,11 +147,15 @@ export async function addAttachment(
   if (!["EVIDENCE", "SIGNED", "OTHER"].includes(input.kind)) return fail("ประเภทไฟล์แนบไม่ถูกต้อง");
   const fileError = checkFile(input.data);
   if (fileError) return fail(fileError);
-  // Meetings take attachments whether Draft or Approved (signed copies arrive after approval).
+  // Meetings take attachments whether Draft or Approved (signed copies arrive after approval); one the user may not
+  // see is answered as missing.
+  const meeting = input.entityType === MEETING_ENTITY ? await findVisibleMeeting(user, input.entityId) : null;
   const entity =
     input.entityType === WP_ENTITY
       ? await prisma.wpDocument.findFirst({ where: { id: input.entityId, projectId }, select: { id: true } })
-      : await prisma.meeting.findFirst({ where: { id: input.entityId, projectId }, select: { id: true } });
+      : meeting && meeting.projectId === projectId
+        ? { id: meeting.id }
+        : null;
   if (!entity) return fail(input.entityType === WP_ENTITY ? "ไม่พบเอกสาร" : "ไม่พบการประชุม");
 
   const saved = await saveFile(projectId, input.fileName, input.data);

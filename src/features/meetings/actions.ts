@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import type { AttachmentKind, MeetingItemKind, OpenIssueStatus } from "@prisma/client";
+import type { AttachmentKind, MeetingItemKind, MeetingType, OpenIssueStatus } from "@prisma/client";
 import { requireUser } from "@/lib/auth/current-user";
 import { formDate, formText, formValues, type FormState } from "@/lib/form";
 import { readFormFile } from "@/lib/form-file";
@@ -18,6 +18,7 @@ import {
   removeAttendee,
   removeItem,
   revertMeeting,
+  setSigners,
   updateAttendee,
   updateItem,
   updateMeeting,
@@ -38,6 +39,7 @@ function toState(r: Result, values?: Record<string, string>): FormState {
 
 const TEXT_FIELDS = [
   "topic",
+  "type",
   "startTime",
   "endTime",
   "place",
@@ -89,6 +91,7 @@ export async function createMeetingAction(_prev: FormState, fd: FormData): Promi
     topic: formText(fd, "topic"),
     meetingDate: formDate(fd, "meetingDate") as Date,
     previousId: formText(fd, "previousId"),
+    type: (formText(fd, "type") || "INTERNAL") as MeetingType,
   });
   if (!r.ok) return { error: r.error, values: formValues(fd) };
   revalidatePath("/projects/[code]", "layout");
@@ -163,6 +166,15 @@ export async function createTaskFromIssueAction(_prev: FormState, fd: FormData):
       assigneeId: formText(fd, "assigneeId"),
       plannedEnd: formDate(fd, "plannedEnd"),
     }),
+    formValues(fd),
+  );
+}
+
+/** Empty selects clear a slot. */
+export async function setSignersAction(_prev: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  return toState(
+    await setSigners(user, formText(fd, "meetingId"), { signer1Id: formText(fd, "signer1Id"), signer2Id: formText(fd, "signer2Id") }),
     formValues(fd),
   );
 }

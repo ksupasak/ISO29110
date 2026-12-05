@@ -5,6 +5,7 @@ import type {
   MeetingItem,
   MeetingItemKind,
   MeetingStatus,
+  MeetingType,
   OpenIssueStatus,
   Prisma,
   Task,
@@ -13,7 +14,7 @@ import type {
 } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { can, getActor } from "@/lib/authz";
+import { can, getActor, type Actor } from "@/lib/authz";
 import { inUse, naturalCompare, writing } from "@/lib/in-use";
 import { ROLE_LABEL } from "@/lib/labels";
 import { fail, ok, type ActionResult } from "@/lib/result";
@@ -24,12 +25,14 @@ import { TemplateError } from "@/lib/docfill";
 import { fillGenerated, loadTemplate, templateErrorText } from "@/features/docgen/registry";
 import { effectiveIssueStatus } from "./issue-status";
 import { meetingDocData, type MeetingDocSource } from "./wp07";
+import { CODE_AND_VISIBILITY, VISIBILITY_SELECT, canSeeMeeting, meetingCodesFor, visibleMeetingWhere } from "./visibility";
 
 /** `Attachment.entityType` of files attached to a meeting (signed copies, the approved docx). */
 export const MEETING_ENTITY = "meeting";
 
 export const MEETING_ITEM_KINDS = ["ACCOMPLISHED", "ISSUE", "OPEN_ISSUE", "AGREEMENT"] as const;
 export const OPEN_ISSUE_STATUSES = ["OPEN", "CLOSED"] as const;
+export const MEETING_TYPES = ["INTERNAL", "EXTERNAL", "PRIVATE"] as const;
 
 const FORBIDDEN = "ไม่มีสิทธิ์ดำเนินการ";
 const LOCKED = "การประชุมที่อนุมัติแล้วแก้ไม่ได้";
@@ -44,6 +47,9 @@ const TIME_ORDER = "เวลาสิ้นสุดต้องไม่ก่
 const ALREADY_APPROVED = "การประชุมนี้อนุมัติแล้ว";
 const NOT_APPROVED = "การประชุมนี้ยังไม่ได้อนุมัติ";
 const NO_FROZEN = "ไม่พบไฟล์ฉบับอนุมัติ";
+const SAME_SIGNER = "ผู้ลงนามทั้งสองต้องเป็นคนละคน";
+const SIGNER_NOT_PRESENT = "ผู้ลงนามต้องเป็นผู้เข้าร่วมที่มาประชุม";
+const PRIVATE_LOSES_ACCESS = "ตั้งเป็นการประชุมส่วนตัวไม่ได้ เพราะคุณจะไม่เห็นการประชุมนี้ เพิ่มตัวเองเป็นผู้เข้าร่วมก่อน";
 const WP_CODE = "WP07";
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -55,6 +61,7 @@ export type MeetingRow = {
   meetingDate: Date;
   topic: string;
   status: MeetingStatus;
+  type: MeetingType;
 };
 
 export type MeetingAttendeeView = {
@@ -80,11 +87,24 @@ export type MeetingItemView = {
   status: OpenIssueStatus;
   effectiveStatus: OpenIssueStatus;
   task: { id: string; code: string; title: string; status: TaskStatus } | null;
-  carriedFrom: { itemId: string; meetingCode: string } | null;
+  /** `meetingCode` is null when the source meeting is one the viewer may not see. */
+  carriedFrom: { itemId: string; meetingCode: string | null } | null;
+};
+
+export type MeetingSignerView = {
+  id: string;
+  fullName: string;
+  position: string | null;
+  organization: string | null;
+  projectRole: string | null;
 };
 
 export type MeetingDetail = Meeting & {
+  /** Null also when the previous meeting is one the viewer may not see (then `previousHidden`). */
   previous: { id: string; code: string; meetingDate: Date } | null;
+  previousHidden: boolean;
+  signer1: MeetingSignerView | null;
+  signer2: MeetingSignerView | null;
   approvedByName: string | null;
   attendees: MeetingAttendeeView[];
   /** ACCOMPLISHED, ISSUE, OPEN_ISSUE, AGREEMENT (template order), then by `order`. */
@@ -111,7 +131,9 @@ const optDate = z
 const topic = z.string({ error: "กรุณากรอกหัวข้อการประชุม" }).trim().min(1, "กรุณากรอกหัวข้อการประชุม");
 const meetingDate = z.date({ error: "กรุณาระบุวันที่ประชุม" });
 
-const createSchema = z.object({ topic, meetingDate, previousId: optId });
+const meetingType = z.enum(MEETING_TYPES, { error: "ประเภทการประชุมไม่ถูกต้อง" });
+
+const createSchema = z.object({ topic, meetingDate, previousId: optId, type: meetingType.optional().default("INTERNAL") });
 
 // Partial-update fields: undefined = leave as stored; null or "" = clear.
 const keepStr = z
@@ -141,6 +163,7 @@ const meetingSchema = z.object({
   recorder: keepStr,
   organizer: keepStr,
   purpose: keepStr,
+  type: meetingType.optional(),
   previousId: keepId,
   previousNote: keepStr,
   nextTopic: keepStr,
@@ -244,9 +267,44 @@ function refuse(result: ActionResult<never>): never {
   throw new Refusal(result.ok ? "" : result.error);
 }
 
-async function canManage(user: User, projectId: string): Promise<boolean> {
-  return can(await getActor(user, projectId), "meeting.manage");
+/** A meeting as the caller may see it: null when it does not exist or the caller may not see it. */
+type SeenMeeting = {
+  id: string;
+  projectId: string;
+  status: MeetingStatus;
+  type: MeetingType;
+  createdById: string | null;
+  previousId: string | null;
+  actor: Actor;
+};
+
+/**
+ * Resolves a meeting through the visibility rule. Every read and mutation by id starts here, so a meeting the caller
+ * may not see answers exactly as a missing one.
+ */
+export async function findVisibleMeeting(
+  user: User,
+  meetingId: string,
+  db: Prisma.TransactionClient = prisma,
+): Promise<SeenMeeting | null> {
+  const m = await db.meeting.findUnique({
+    where: { id: meetingId },
+    select: { id: true, projectId: true, status: true, previousId: true, ...VISIBILITY_SELECT },
+  });
+  if (!m) return null;
+  const actor = await getActor(user, m.projectId);
+  if (!canSeeMeeting(actor, user, m)) return null;
+  return {
+    id: m.id,
+    projectId: m.projectId,
+    status: m.status,
+    type: m.type,
+    createdById: m.createdById,
+    previousId: m.previousId,
+    actor,
+  };
 }
+
 
 async function memberOf(projectId: string, userId: string) {
   return prisma.projectMember.findUnique({
@@ -339,7 +397,7 @@ export async function createMeeting(
   projectId: string,
   input: CreateMeetingInput,
 ): Promise<ActionResult<Meeting>> {
-  if (!(await canManage(user, projectId))) return fail(FORBIDDEN);
+  if (!can(await getActor(user, projectId), "meeting.manage")) return fail(FORBIDDEN);
   const parsed = parseInput(createSchema, input);
   if (!parsed.ok) return parsed;
   const { previousId } = parsed.data;
@@ -352,6 +410,8 @@ export async function createMeeting(
       const prev = await tx.$queryRaw<{ id: string }[]>`
         SELECT "id" FROM "Meeting" WHERE "id" = ${previousId} AND "projectId" = ${projectId} FOR UPDATE`;
       if (prev.length === 0) throw new Refusal("ไม่พบการประชุมครั้งก่อน อาจถูกลบไปแล้ว");
+      // A meeting the creator may not see is answered as one that does not exist, and nothing of it is copied.
+      if (!(await findVisibleMeeting(user, previousId, tx))) throw new Refusal(OTHER_PROJECT);
     }
     // Carry-forward: open issues (by effective status) of the previous meeting, copied once, here.
     const carried = previousId
@@ -364,7 +424,7 @@ export async function createMeeting(
         ).filter((i) => effectiveIssueStatus(i) === "OPEN")
       : [];
     const code = await nextCode(tx, projectId, "MR", buddhistYearOf(parsed.data.meetingDate));
-    const meeting = await tx.meeting.create({ data: { projectId, code, ...parsed.data } });
+    const meeting = await tx.meeting.create({ data: { projectId, code, ...parsed.data, createdById: user.id } });
     if (carried.length > 0) {
       await tx.meetingItem.createMany({
         data: carried.map((i, idx) => ({
@@ -387,9 +447,9 @@ export async function createMeeting(
 }
 
 export async function updateMeeting(user: User, meetingId: string, input: MeetingInput): Promise<ActionResult<Meeting>> {
-  const stored = await prisma.meeting.findUnique({ where: { id: meetingId }, select: { projectId: true, status: true } });
+  const stored = await findVisibleMeeting(user, meetingId);
   if (!stored) return fail(NO_MEETING);
-  if (!(await canManage(user, stored.projectId))) return fail(FORBIDDEN);
+  if (!can(stored.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (stored.status === "APPROVED") return fail(LOCKED);
   const parsed = parseInput(meetingSchema, input);
   if (!parsed.ok) return parsed;
@@ -403,6 +463,19 @@ export async function updateMeeting(user: User, meetingId: string, input: Meetin
     if (previousId) {
       const again = await checkPrevious(tx, stored.projectId, previousId, meetingId);
       if (again) throw new Refusal(again);
+      // A new previous meeting must be one the editor may see; keeping the stored one is always allowed.
+      const now = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId }, select: { previousId: true } });
+      if (now.previousId !== previousId && !(await findVisibleMeeting(user, previousId, tx))) throw new Refusal(OTHER_PROJECT);
+    }
+    const extra: { createdById?: string } = {};
+    if (parsed.data.type === "PRIVATE") {
+      // The editor must not lock themselves out: a meeting without a creator takes the editor as creator, otherwise
+      // an editor who would no longer see it is refused.
+      const now = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId }, select: { type: true, createdById: true, attendees: { select: { userId: true } } } });
+      if (now.type !== "PRIVATE" && !canSeeMeeting(stored.actor, user, { ...now, type: "PRIVATE" })) {
+        if (now.createdById) throw new Refusal(PRIVATE_LOSES_ACCESS);
+        extra.createdById = user.id;
+      }
     }
     // Time order is checked on the result: given fields over the stored ones.
     const cur = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId } });
@@ -412,25 +485,25 @@ export async function updateMeeting(user: User, meetingId: string, input: Meetin
     if (!ordered(pick("startTime"), pick("endTime")) || !ordered(pick("nextStartTime"), pick("nextEndTime"))) {
       throw new Refusal(TIME_ORDER);
     }
-    return tx.meeting.update({ where: { id: meetingId }, data: parsed.data });
+    return tx.meeting.update({ where: { id: meetingId }, data: { ...parsed.data, ...extra } });
   });
 }
 
 export async function deleteMeeting(user: User, meetingId: string): Promise<ActionResult<null>> {
-  const stored = await prisma.meeting.findUnique({ where: { id: meetingId }, select: { projectId: true, status: true } });
+  const stored = await findVisibleMeeting(user, meetingId);
   if (!stored) return fail(NO_MEETING);
-  if (!(await canManage(user, stored.projectId))) return fail(FORBIDDEN);
+  if (!can(stored.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (stored.status === "APPROVED") return fail(LOCKED);
   let paths: string[] = [];
   const r = await onDraft(meetingId, async (tx) => {
     const [followers, carriers] = await Promise.all([
-      tx.meeting.findMany({ where: { previousId: meetingId }, select: { code: true } }),
+      tx.meeting.findMany({ where: { previousId: meetingId }, select: CODE_AND_VISIBILITY }),
       tx.meetingItem.findMany({
         where: { carriedFrom: { meetingId }, meetingId: { not: meetingId } },
-        select: { meeting: { select: { code: true } } },
+        select: { meeting: { select: CODE_AND_VISIBILITY } },
       }),
     ]);
-    const codes = [...new Set([...followers.map((m) => m.code), ...carriers.map((i) => i.meeting.code)])];
+    const codes = meetingCodesFor(stored.actor, user, [...followers, ...carriers.map((i) => i.meeting)]);
     if (codes.length > 0) refuse(inUse(codes));
     const attachments = await tx.attachment.findMany({
       where: { projectId: stored.projectId, entityType: MEETING_ENTITY, entityId: meetingId },
@@ -500,9 +573,9 @@ async function refuseDuplicateMember(
 }
 
 export async function addAttendee(user: User, meetingId: string, input: AttendeeInput): Promise<ActionResult<MeetingAttendee>> {
-  const m = await prisma.meeting.findUnique({ where: { id: meetingId }, select: { projectId: true, status: true } });
+  const m = await findVisibleMeeting(user, meetingId);
   if (!m) return fail(NO_MEETING);
-  if (!(await canManage(user, m.projectId))) return fail(FORBIDDEN);
+  if (!can(m.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (m.status === "APPROVED") return fail(LOCKED);
   const data = await resolveAttendee(m.projectId, input);
   if (!data.ok) return data;
@@ -519,31 +592,66 @@ export async function updateAttendee(
   attendeeId: string,
   input: AttendeeInput,
 ): Promise<ActionResult<MeetingAttendee>> {
-  const a = await prisma.meetingAttendee.findUnique({
-    where: { id: attendeeId },
-    select: { meetingId: true, projectId: true, meeting: { select: { status: true } } },
-  });
+  const a = await findAttendee(user, attendeeId);
   if (!a) return fail(NO_ATTENDEE);
-  if (!(await canManage(user, a.projectId))) return fail(FORBIDDEN);
+  if (!can(a.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (a.meeting.status === "APPROVED") return fail(LOCKED);
   const data = await resolveAttendee(a.projectId, input, attendeeId);
   if (!data.ok) return data;
   return onDraft(a.meetingId, async (tx) => {
     await refuseDuplicateMember(tx, a.meetingId, data.data.userId, attendeeId);
+    // Only a present attendee signs: marking one absent clears the slot that names them.
+    if (!data.data.present) await clearSignerSlots(tx, a.meetingId, attendeeId);
     return tx.meetingAttendee.update({ where: { id: attendeeId }, data: data.data });
   });
 }
 
 export async function removeAttendee(user: User, attendeeId: string): Promise<ActionResult<null>> {
-  const a = await prisma.meetingAttendee.findUnique({
-    where: { id: attendeeId },
-    select: { meetingId: true, projectId: true, meeting: { select: { status: true } } },
-  });
+  const a = await findAttendee(user, attendeeId);
   if (!a) return fail(NO_ATTENDEE);
-  if (!(await canManage(user, a.projectId))) return fail(FORBIDDEN);
+  if (!can(a.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (a.meeting.status === "APPROVED") return fail(LOCKED);
   return onDraft(a.meetingId, async (tx) => {
+    await clearSignerSlots(tx, a.meetingId, attendeeId);
     await tx.meetingAttendee.delete({ where: { id: attendeeId } });
+    return null;
+  });
+}
+
+/** An attendee row with its meeting, when the caller may see that meeting. */
+async function findAttendee(user: User, attendeeId: string) {
+  const a = await prisma.meetingAttendee.findUnique({ where: { id: attendeeId }, select: { meetingId: true, projectId: true } });
+  if (!a) return null;
+  const meeting = await findVisibleMeeting(user, a.meetingId);
+  return meeting ? { ...a, meeting } : null;
+}
+
+/** Empties signer slots of the meeting that point at the attendee. Call under the meeting lock. */
+async function clearSignerSlots(tx: Prisma.TransactionClient, meetingId: string, attendeeId: string): Promise<void> {
+  await tx.meeting.updateMany({ where: { id: meetingId, signer1Id: attendeeId }, data: { signer1Id: null } });
+  await tx.meeting.updateMany({ where: { id: meetingId, signer2Id: attendeeId }, data: { signer2Id: null } });
+}
+
+// ---------- signers ----------
+
+const signersSchema = z.object({ signer1Id: optId, signer2Id: optId });
+export type SignersInput = z.input<typeof signersSchema>;
+
+/** The two signers of the record: present attendees of this meeting, two different people; either may be empty. */
+export async function setSigners(user: User, meetingId: string, input: SignersInput): Promise<ActionResult<null>> {
+  const m = await findVisibleMeeting(user, meetingId);
+  if (!m) return fail(NO_MEETING);
+  if (!can(m.actor, "meeting.manage")) return fail(FORBIDDEN);
+  if (m.status === "APPROVED") return fail(LOCKED);
+  const parsed = parseInput(signersSchema, input);
+  if (!parsed.ok) return parsed;
+  const { signer1Id, signer2Id } = parsed.data;
+  if (signer1Id && signer1Id === signer2Id) return fail(SAME_SIGNER);
+  return onDraft(meetingId, async (tx) => {
+    const ids = [signer1Id, signer2Id].filter((id): id is string => id !== null);
+    const found = await tx.meetingAttendee.count({ where: { id: { in: ids }, meetingId, present: true } });
+    if (found !== ids.length) throw new Refusal(SIGNER_NOT_PRESENT);
+    await tx.meeting.update({ where: { id: meetingId }, data: { signer1Id, signer2Id } });
     return null;
   });
 }
@@ -551,9 +659,9 @@ export async function removeAttendee(user: User, attendeeId: string): Promise<Ac
 // ---------- items ----------
 
 export async function addItem(user: User, meetingId: string, input: ItemInput): Promise<ActionResult<MeetingItem>> {
-  const m = await prisma.meeting.findUnique({ where: { id: meetingId }, select: { projectId: true, status: true } });
+  const m = await findVisibleMeeting(user, meetingId);
   if (!m) return fail(NO_MEETING);
-  if (!(await canManage(user, m.projectId))) return fail(FORBIDDEN);
+  if (!can(m.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (m.status === "APPROVED") return fail(LOCKED);
   const parsed = parseInput(addItemSchema, input);
   if (!parsed.ok) return parsed;
@@ -572,26 +680,21 @@ export async function addItem(user: User, meetingId: string, input: ItemInput): 
   );
 }
 
-async function loadItem(itemId: string) {
-  return prisma.meetingItem.findUnique({
+/** An item with its meeting, when the caller may see that meeting (otherwise null, as for a missing item). */
+async function loadItem(user: User, itemId: string) {
+  const item = await prisma.meetingItem.findUnique({
     where: { id: itemId },
-    select: {
-      meetingId: true,
-      projectId: true,
-      kind: true,
-      status: true,
-      taskId: true,
-      ownerId: true,
-      ownerName: true,
-      meeting: { select: { status: true } },
-    },
+    select: { meetingId: true, projectId: true, kind: true, status: true, taskId: true, ownerId: true, ownerName: true },
   });
+  if (!item) return null;
+  const meeting = await findVisibleMeeting(user, item.meetingId);
+  return meeting ? { ...item, meeting } : null;
 }
 
 export async function updateItem(user: User, itemId: string, input: UpdateItemInput): Promise<ActionResult<MeetingItem>> {
-  const item = await loadItem(itemId);
+  const item = await loadItem(user, itemId);
   if (!item) return fail(NO_ITEM);
-  if (!(await canManage(user, item.projectId))) return fail(FORBIDDEN);
+  if (!can(item.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (item.meeting.status === "APPROVED") return fail(LOCKED);
   const parsed = parseInput(updateItemSchema, input);
   if (!parsed.ok) return parsed;
@@ -614,25 +717,25 @@ export async function updateItem(user: User, itemId: string, input: UpdateItemIn
 }
 
 export async function removeItem(user: User, itemId: string): Promise<ActionResult<null>> {
-  const item = await loadItem(itemId);
+  const item = await loadItem(user, itemId);
   if (!item) return fail(NO_ITEM);
-  if (!(await canManage(user, item.projectId))) return fail(FORBIDDEN);
+  if (!can(item.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (item.meeting.status === "APPROVED") return fail(LOCKED);
   return onDraft(item.meetingId, async (tx) => {
     const carriers = await tx.meetingItem.findMany({
       where: { carriedFromId: itemId },
-      select: { meeting: { select: { code: true } } },
+      select: { meeting: { select: CODE_AND_VISIBILITY } },
     });
-    if (carriers.length > 0) refuse(inUse([...new Set(carriers.map((c) => c.meeting.code))]));
+    if (carriers.length > 0) refuse(inUse(meetingCodesFor(item.meeting.actor, user, carriers.map((c) => c.meeting))));
     await tx.meetingItem.delete({ where: { id: itemId } });
     return null;
   });
 }
 
 export async function linkIssueToTask(user: User, itemId: string, taskId: string | null): Promise<ActionResult<MeetingItem>> {
-  const item = await loadItem(itemId);
+  const item = await loadItem(user, itemId);
   if (!item) return fail(NO_ITEM);
-  if (!(await canManage(user, item.projectId))) return fail(FORBIDDEN);
+  if (!can(item.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (item.meeting.status === "APPROVED") return fail(LOCKED);
   if (item.kind !== "OPEN_ISSUE") return fail(NOT_OPEN_ISSUE);
   if (!(await taskInProject(item.projectId, taskId || null))) return fail(OTHER_PROJECT);
@@ -644,9 +747,9 @@ export async function createTaskFromIssue(
   itemId: string,
   input: CreateTaskFromIssueInput,
 ): Promise<ActionResult<Task>> {
-  const item = await loadItem(itemId);
+  const item = await loadItem(user, itemId);
   if (!item) return fail(NO_ITEM);
-  if (!(await canManage(user, item.projectId))) return fail(FORBIDDEN);
+  if (!can(item.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (item.meeting.status === "APPROVED") return fail(LOCKED);
   if (item.kind !== "OPEN_ISSUE") return fail(NOT_OPEN_ISSUE);
   if (item.taskId) return fail("ประเด็นนี้โยงกับ Task แล้ว");
@@ -674,36 +777,43 @@ export async function createTaskFromIssue(
 
 // ---------- reads ----------
 
-/** Newest first (meeting date, then code). Empty for callers who cannot view the project. */
-export async function listMeetings(user: User, projectId: string): Promise<MeetingRow[]> {
-  if (!can(await getActor(user, projectId), "project.view")) return [];
+/** Newest first (meeting date, then code); only meetings the caller may see. Empty for non-viewers of the project. */
+export async function listMeetings(user: User, projectId: string, filter: { type?: MeetingType } = {}): Promise<MeetingRow[]> {
+  const actor = await getActor(user, projectId);
+  if (!can(actor, "project.view")) return [];
   const rows = await prisma.meeting.findMany({
-    where: { projectId },
-    select: { id: true, code: true, meetingDate: true, topic: true, status: true },
+    where: { projectId, ...visibleMeetingWhere(actor, user), ...(filter.type ? { type: filter.type } : {}) },
+    select: { id: true, code: true, meetingDate: true, topic: true, status: true, type: true },
   });
   return rows.sort((a, b) => b.meetingDate.getTime() - a.meetingDate.getTime() || naturalCompare(b.code, a.code));
 }
 
 const KIND_ORDER: Record<MeetingItemKind, number> = { ACCOMPLISHED: 0, ISSUE: 1, OPEN_ISSUE: 2, AGREEMENT: 3 };
 
+const SIGNER_SELECT = { id: true, fullName: true, position: true, organization: true, projectRole: true } as const;
+
 export async function getMeeting(user: User, projectId: string, code: string): Promise<MeetingDetail | null> {
-  if (!can(await getActor(user, projectId), "project.view")) return null;
+  const actor = await getActor(user, projectId);
+  if (!can(actor, "project.view")) return null;
   const m = await prisma.meeting.findUnique({
     where: { projectId_code: { projectId, code } },
     include: {
-      previous: { select: { id: true, code: true, meetingDate: true } },
+      previous: { select: { id: true, code: true, meetingDate: true, ...VISIBILITY_SELECT } },
       approvedBy: { select: { fullName: true } },
       attendees: { orderBy: { order: "asc" } },
+      signer1: { select: SIGNER_SELECT },
+      signer2: { select: SIGNER_SELECT },
       items: {
         include: {
           owner: { select: { fullName: true } },
           task: { select: { id: true, code: true, title: true, status: true } },
-          carriedFrom: { select: { id: true, meeting: { select: { code: true } } } },
+          carriedFrom: { select: { id: true, meeting: { select: CODE_AND_VISIBILITY } } },
         },
       },
     },
   });
-  if (!m) return null;
+  if (!m || !canSeeMeeting(actor, user, m)) return null;
+  const previousSeen = m.previous !== null && canSeeMeeting(actor, user, m.previous);
   // The approved copy is the meeting's own output, not an upload: it is reached through export.
   const attachments = (
     await prisma.attachment.findMany({
@@ -715,7 +825,8 @@ export async function getMeeting(user: User, projectId: string, code: string): P
   const { previous, approvedBy, attendees, items, ...header } = m;
   return {
     ...header,
-    previous,
+    previous: previous && previousSeen ? { id: previous.id, code: previous.code, meetingDate: previous.meetingDate } : null,
+    previousHidden: previous !== null && !previousSeen,
     approvedByName: approvedBy?.fullName ?? null,
     attendees: attendees.map((a) => ({
       id: a.id,
@@ -740,7 +851,12 @@ export async function getMeeting(user: User, projectId: string, code: string): P
         status: i.status,
         effectiveStatus: effectiveIssueStatus(i),
         task: i.task,
-        carriedFrom: i.carriedFrom ? { itemId: i.carriedFrom.id, meetingCode: i.carriedFrom.meeting.code } : null,
+        carriedFrom: i.carriedFrom
+          ? {
+              itemId: i.carriedFrom.id,
+              meetingCode: canSeeMeeting(actor, user, i.carriedFrom.meeting) ? i.carriedFrom.meeting.code : null,
+            }
+          : null,
       })),
     attachments: attachments.map((a) => ({
       id: a.id,
@@ -752,10 +868,14 @@ export async function getMeeting(user: User, projectId: string, code: string): P
   };
 }
 
-/** Meeting issues linked to a task, for the task's reference panel. The caller checks the viewer's access. */
-export async function listIssuesForTask(taskId: string): Promise<{ meetingCode: string; text: string }[]> {
+/** Meeting issues linked to a task, for the task's reference panel; issues of meetings the caller may not see are left out. */
+export async function listIssuesForTask(user: User, taskId: string): Promise<{ meetingCode: string; text: string }[]> {
+  const task = await prisma.task.findUnique({ where: { id: taskId }, select: { projectId: true } });
+  if (!task) return [];
+  const actor = await getActor(user, task.projectId);
+  if (!can(actor, "project.view")) return [];
   const rows = await prisma.meetingItem.findMany({
-    where: { taskId },
+    where: { taskId, meeting: visibleMeetingWhere(actor, user) },
     select: { text: true, order: true, meeting: { select: { code: true } } },
   });
   return rows
@@ -765,20 +885,25 @@ export async function listIssuesForTask(taskId: string): Promise<{ meetingCode: 
 
 // ---------- approve, revert, export ----------
 
-/** Everything the WP07 document needs, read through `db` (inside the approval transaction, or plain). */
-async function docSource(db: Prisma.TransactionClient, meetingId: string): Promise<MeetingDocSource | null> {
+/**
+ * Everything the WP07 document needs, read through `db` (inside the approval transaction, or plain). A previous
+ * meeting the reader may not see is left out of the reference.
+ */
+async function docSource(db: Prisma.TransactionClient, meetingId: string, reader: SeenMeeting, user: User): Promise<MeetingDocSource | null> {
   const m = await db.meeting.findUnique({
     where: { id: meetingId },
     include: {
       project: { select: { name: true, code: true } },
-      previous: { select: { code: true, meetingDate: true } },
+      previous: { select: { code: true, meetingDate: true, ...VISIBILITY_SELECT } },
       attendees: true,
       items: { include: { owner: { select: { fullName: true } }, task: { select: { code: true, status: true } } } },
     },
   });
   if (!m) return null;
+  const previous = m.previous && canSeeMeeting(reader.actor, user, m.previous) ? { code: m.previous.code, meetingDate: m.previous.meetingDate } : null;
   return {
     ...m,
+    previous,
     items: m.items.map((i) => ({ ...i, ownerName: i.ownerName ?? i.owner?.fullName ?? null })),
   };
 }
@@ -800,9 +925,9 @@ async function discardFile(storedPath: string): Promise<void> {
  * (the same lock every mutation takes), so no change can land between the snapshot and the approval.
  */
 export async function approveMeeting(user: User, meetingId: string): Promise<ActionResult<Meeting>> {
-  const stored = await prisma.meeting.findUnique({ where: { id: meetingId }, select: { projectId: true, status: true } });
+  const stored = await findVisibleMeeting(user, meetingId);
   if (!stored) return fail(NO_MEETING);
-  if (!can(await getActor(user, stored.projectId), "meeting.approve")) return fail(FORBIDDEN);
+  if (!can(stored.actor, "meeting.approve")) return fail(FORBIDDEN);
   if (stored.status === "APPROVED") return fail(ALREADY_APPROVED);
   let template: Buffer;
   try {
@@ -816,7 +941,7 @@ export async function approveMeeting(user: User, meetingId: string): Promise<Act
     const r = await inTx(
       async (tx) => {
         await lockDraftMeeting(tx, meetingId);
-        const src = await docSource(tx, meetingId);
+        const src = await docSource(tx, meetingId, stored, user);
         if (!src) throw new Refusal(NO_MEETING);
         let data: Buffer;
         try {
@@ -858,9 +983,9 @@ export async function approveMeeting(user: User, meetingId: string): Promise<Act
 
 /** Back to Draft: clears the approval fields and removes the frozen copy (row and file). */
 export async function revertMeeting(user: User, meetingId: string): Promise<ActionResult<Meeting>> {
-  const stored = await prisma.meeting.findUnique({ where: { id: meetingId }, select: { projectId: true, status: true } });
+  const stored = await findVisibleMeeting(user, meetingId);
   if (!stored) return fail(NO_MEETING);
-  if (!can(await getActor(user, stored.projectId), "meeting.approve")) return fail(FORBIDDEN);
+  if (!can(stored.actor, "meeting.approve")) return fail(FORBIDDEN);
   if (stored.status !== "APPROVED") return fail(NOT_APPROVED);
   let removedPath: string | null = null;
   const r = await inTx(async (tx) => {
@@ -912,12 +1037,13 @@ export async function exportMeeting(
   user: User,
   meetingId: string,
 ): Promise<ActionResult<{ fileName: string; data: Buffer }>> {
+  const seen = await findVisibleMeeting(user, meetingId);
+  if (!seen) return fail(NO_MEETING);
   const m = await prisma.meeting.findUnique({
     where: { id: meetingId },
-    select: { projectId: true, status: true, approvedFile: { select: { fileName: true, storedPath: true } } },
+    select: { status: true, approvedFile: { select: { fileName: true, storedPath: true } } },
   });
   if (!m) return fail(NO_MEETING);
-  if (!can(await getActor(user, m.projectId), "project.view")) return fail(FORBIDDEN);
   if (m.status === "APPROVED") {
     const frozen = await readFrozen(m.approvedFile);
     if (frozen) return ok(frozen);
@@ -932,7 +1058,7 @@ export async function exportMeeting(
       return retry ? ok(retry) : fail(NO_FROZEN);
     }
   }
-  const src = await docSource(prisma, meetingId);
+  const src = await docSource(prisma, meetingId, seen, user);
   if (!src) return fail(NO_MEETING);
   try {
     const data = fillGenerated(WP_CODE, await loadTemplate(WP_CODE), meetingDocData(src));

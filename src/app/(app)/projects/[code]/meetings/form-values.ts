@@ -6,6 +6,7 @@ export const isoDate = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "
 export type MeetingHeaderValue = {
   id: string;
   topic: string;
+  type: string;
   meetingDate: string;
   startTime: string;
   endTime: string;
@@ -26,6 +27,7 @@ export function meetingHeaderValue(m: MeetingDetail): MeetingHeaderValue {
   return {
     id: m.id,
     topic: m.topic,
+    type: m.type,
     meetingDate: isoDate(m.meetingDate),
     startTime: m.startTime ?? "",
     endTime: m.endTime ?? "",
