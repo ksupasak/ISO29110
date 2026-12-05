@@ -25,13 +25,14 @@ function isAdmin(user: Pick<User, "systemRole">): boolean {
   return user.systemRole === "ADMIN";
 }
 
-/** Another organization already has this name, ignoring case. */
+/**
+ * Another organization already has this name, ignoring case. Compared with `lower()` in SQL: Prisma's
+ * `mode: "insensitive"` uses ILIKE on PostgreSQL, where `_` and `%` in the name would act as wildcards.
+ */
 async function nameTaken(name: string, exceptId?: string): Promise<boolean> {
-  const hit = await prisma.organization.findFirst({
-    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
-    select: { id: true },
-  });
-  return hit !== null;
+  const hits = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT "id" FROM "Organization" WHERE lower("name") = lower(${name}) AND "id" <> ${exceptId ?? ""} LIMIT 1`;
+  return hits.length > 0;
 }
 
 function isUniqueViolation(e: unknown): boolean {

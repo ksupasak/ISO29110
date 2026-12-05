@@ -49,6 +49,10 @@ const NOT_APPROVED = "การประชุมนี้ยังไม่ไ�
 const NO_FROZEN = "ไม่พบไฟล์ฉบับอนุมัติ";
 const SAME_SIGNER = "ผู้ลงนามทั้งสองต้องเป็นคนละคน";
 const SIGNER_NOT_PRESENT = "ผู้ลงนามต้องเป็นผู้เข้าร่วมที่มาประชุม";
+const PREV_PRIVATE =
+  "การประชุมครั้งก่อนเป็นแบบส่วนตัว การประชุมที่อ้างถึงต้องเป็นแบบส่วนตัวด้วย หรือไม่ระบุการประชุมครั้งก่อน";
+const CARRIED_PRIVATE = "การประชุมนี้มีประเด็นที่ยกมาจากการประชุมแบบส่วนตัว การประชุมนี้ต้องเป็นแบบส่วนตัวด้วย";
+const ATTENDEE_LOSES_ACCESS = "เปลี่ยนผู้เข้าร่วมไม่ได้ เพราะคุณจะไม่เห็นการประชุมนี้";
 const PRIVATE_LOSES_ACCESS = "ตั้งเป็นการประชุมส่วนตัวไม่ได้ เพราะคุณจะไม่เห็นการประชุมนี้ เพิ่มตัวเองเป็นผู้เข้าร่วมก่อน";
 const WP_CODE = "WP07";
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -87,8 +91,8 @@ export type MeetingItemView = {
   status: OpenIssueStatus;
   effectiveStatus: OpenIssueStatus;
   task: { id: string; code: string; title: string; status: TaskStatus } | null;
-  /** `meetingCode` is null when the source meeting is one the viewer may not see. */
-  carriedFrom: { itemId: string; meetingCode: string | null } | null;
+  /** `itemId` and `meetingCode` are null when the source meeting is one the viewer may not see. */
+  carriedFrom: { itemId: string | null; meetingCode: string | null } | null;
 };
 
 export type MeetingSignerView = {
@@ -100,7 +104,10 @@ export type MeetingSignerView = {
 };
 
 export type MeetingDetail = Meeting & {
-  /** Null also when the previous meeting is one the viewer may not see (then `previousHidden`). */
+  /**
+   * Null also when the previous meeting is one the viewer may not see (then `previousHidden`, and `previousId` is
+   * blanked too, so no form can post the hidden id).
+   */
   previous: { id: string; code: string; meetingDate: Date } | null;
   previousHidden: boolean;
   signer1: MeetingSignerView | null;
@@ -411,7 +418,10 @@ export async function createMeeting(
         SELECT "id" FROM "Meeting" WHERE "id" = ${previousId} AND "projectId" = ${projectId} FOR UPDATE`;
       if (prev.length === 0) throw new Refusal("ไม่พบการประชุมครั้งก่อน อาจถูกลบไปแล้ว");
       // A meeting the creator may not see is answered as one that does not exist, and nothing of it is copied.
-      if (!(await findVisibleMeeting(user, previousId, tx))) throw new Refusal(OTHER_PROJECT);
+      const prevSeen = await findVisibleMeeting(user, previousId, tx);
+      if (!prevSeen) throw new Refusal(OTHER_PROJECT);
+      // Issues of a private meeting are carried only into a private meeting.
+      if (prevSeen.type === "PRIVATE" && parsed.data.type !== "PRIVATE") throw new Refusal(PREV_PRIVATE);
     }
     // Carry-forward: open issues (by effective status) of the previous meeting, copied once, here.
     const carried = previousId
@@ -454,6 +464,8 @@ export async function updateMeeting(user: User, meetingId: string, input: Meetin
   const parsed = parseInput(meetingSchema, input);
   if (!parsed.ok) return parsed;
   const { previousId } = parsed.data;
+  // A new previous meeting the editor may not see is answered like a missing one, before the loop check can say more.
+  if (previousId && previousId !== stored.previousId && !(await findVisibleMeeting(user, previousId))) return fail(OTHER_PROJECT);
   const prevError = await checkPrevious(prisma, stored.projectId, previousId ?? null, meetingId);
   if (prevError) return fail(prevError);
   return inTx(async (tx) => {
@@ -467,6 +479,7 @@ export async function updateMeeting(user: User, meetingId: string, input: Meetin
       const now = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId }, select: { previousId: true } });
       if (now.previousId !== previousId && !(await findVisibleMeeting(user, previousId, tx))) throw new Refusal(OTHER_PROJECT);
     }
+    await refusePrivateLeak(tx, meetingId, parsed.data);
     const extra: { createdById?: string } = {};
     if (parsed.data.type === "PRIVATE") {
       // The editor must not lock themselves out: a meeting without a creator takes the editor as creator, otherwise
@@ -487,6 +500,32 @@ export async function updateMeeting(user: User, meetingId: string, input: Meetin
     }
     return tx.meeting.update({ where: { id: meetingId }, data: { ...parsed.data, ...extra } });
   });
+}
+
+/**
+ * A private meeting's content must not flow into a meeting more people can see. When an edit sets the previous
+ * meeting or changes the type, a non-private result may neither point at a private previous meeting nor hold issues
+ * carried from a private meeting. Edits that touch neither leave existing data alone.
+ */
+async function refusePrivateLeak(
+  tx: Prisma.TransactionClient,
+  meetingId: string,
+  input: { type?: MeetingType; previousId?: string | null },
+): Promise<void> {
+  const cur = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId }, select: { type: true, previousId: true } });
+  const prevChanged = input.previousId !== undefined && input.previousId !== cur.previousId;
+  const typeChanged = input.type !== undefined && input.type !== cur.type;
+  const type = input.type ?? cur.type;
+  if (type === "PRIVATE" || (!prevChanged && !typeChanged)) return;
+  const previousId = input.previousId === undefined ? cur.previousId : input.previousId;
+  if (previousId) {
+    const prev = await tx.meeting.findUnique({ where: { id: previousId }, select: { type: true } });
+    if (prev?.type === "PRIVATE") throw new Refusal(PREV_PRIVATE);
+  }
+  if (typeChanged) {
+    const carried = await tx.meetingItem.count({ where: { meetingId, carriedFrom: { meeting: { type: "PRIVATE" } } } });
+    if (carried > 0) throw new Refusal(CARRIED_PRIVATE);
+  }
 }
 
 export async function deleteMeeting(user: User, meetingId: string): Promise<ActionResult<null>> {
@@ -600,6 +639,7 @@ export async function updateAttendee(
   if (!data.ok) return data;
   return onDraft(a.meetingId, async (tx) => {
     await refuseDuplicateMember(tx, a.meetingId, data.data.userId, attendeeId);
+    await refuseSelfLockout(tx, user, a.meeting.actor, a.meetingId, attendeeId, data.data.userId);
     // Only a present attendee signs: marking one absent clears the slot that names them.
     if (!data.data.present) await clearSignerSlots(tx, a.meetingId, attendeeId);
     return tx.meetingAttendee.update({ where: { id: attendeeId }, data: data.data });
@@ -612,10 +652,30 @@ export async function removeAttendee(user: User, attendeeId: string): Promise<Ac
   if (!can(a.meeting.actor, "meeting.manage")) return fail(FORBIDDEN);
   if (a.meeting.status === "APPROVED") return fail(LOCKED);
   return onDraft(a.meetingId, async (tx) => {
+    await refuseSelfLockout(tx, user, a.meeting.actor, a.meetingId, attendeeId, undefined);
     await clearSignerSlots(tx, a.meetingId, attendeeId);
     await tx.meetingAttendee.delete({ where: { id: attendeeId } });
     return null;
   });
+}
+
+/**
+ * Refuses an attendee change (removal when `newUserId` is undefined, otherwise the row's new user) after which the
+ * caller would no longer see the private meeting. Call under the meeting lock.
+ */
+async function refuseSelfLockout(
+  tx: Prisma.TransactionClient,
+  user: User,
+  actor: Actor,
+  meetingId: string,
+  attendeeId: string,
+  newUserId: string | null | undefined,
+): Promise<void> {
+  const m = await tx.meeting.findUniqueOrThrow({ where: { id: meetingId }, select: VISIBILITY_SELECT });
+  if (m.type !== "PRIVATE") return;
+  const rows = await tx.meetingAttendee.findMany({ where: { meetingId }, select: { id: true, userId: true } });
+  const after = rows.flatMap((r) => (r.id !== attendeeId ? [r] : newUserId === undefined ? [] : [{ userId: newUserId }]));
+  if (!canSeeMeeting(actor, user, { ...m, attendees: after })) throw new Refusal(ATTENDEE_LOSES_ACCESS);
 }
 
 /** An attendee row with its meeting, when the caller may see that meeting. */
@@ -825,6 +885,7 @@ export async function getMeeting(user: User, projectId: string, code: string): P
   const { previous, approvedBy, attendees, items, ...header } = m;
   return {
     ...header,
+    previousId: previous && !previousSeen ? null : header.previousId,
     previous: previous && previousSeen ? { id: previous.id, code: previous.code, meetingDate: previous.meetingDate } : null,
     previousHidden: previous !== null && !previousSeen,
     approvedByName: approvedBy?.fullName ?? null,
@@ -852,10 +913,9 @@ export async function getMeeting(user: User, projectId: string, code: string): P
         effectiveStatus: effectiveIssueStatus(i),
         task: i.task,
         carriedFrom: i.carriedFrom
-          ? {
-              itemId: i.carriedFrom.id,
-              meetingCode: canSeeMeeting(actor, user, i.carriedFrom.meeting) ? i.carriedFrom.meeting.code : null,
-            }
+          ? canSeeMeeting(actor, user, i.carriedFrom.meeting)
+            ? { itemId: i.carriedFrom.id, meetingCode: i.carriedFrom.meeting.code }
+            : { itemId: null, meetingCode: null }
           : null,
       })),
     attachments: attachments.map((a) => ({
@@ -886,15 +946,15 @@ export async function listIssuesForTask(user: User, taskId: string): Promise<{ m
 // ---------- approve, revert, export ----------
 
 /**
- * Everything the WP07 document needs, read through `db` (inside the approval transaction, or plain). A previous
- * meeting the reader may not see is left out of the reference.
+ * Everything the WP07 document needs, read through `db` (inside the approval transaction, or plain). The same for
+ * every reader: a private previous meeting is named neutrally by `meetingDocData`, never by code.
  */
-async function docSource(db: Prisma.TransactionClient, meetingId: string, reader: SeenMeeting, user: User): Promise<MeetingDocSource | null> {
+async function docSource(db: Prisma.TransactionClient, meetingId: string): Promise<MeetingDocSource | null> {
   const m = await db.meeting.findUnique({
     where: { id: meetingId },
     include: {
       project: { select: { name: true, code: true } },
-      previous: { select: { code: true, meetingDate: true, ...VISIBILITY_SELECT } },
+      previous: { select: { code: true, meetingDate: true, type: true } },
       attendees: true,
       signer1: { select: SIGNER_SELECT },
       signer2: { select: SIGNER_SELECT },
@@ -902,10 +962,8 @@ async function docSource(db: Prisma.TransactionClient, meetingId: string, reader
     },
   });
   if (!m) return null;
-  const previous = m.previous && canSeeMeeting(reader.actor, user, m.previous) ? { code: m.previous.code, meetingDate: m.previous.meetingDate } : null;
   return {
     ...m,
-    previous,
     items: m.items.map((i) => ({ ...i, ownerName: i.ownerName ?? i.owner?.fullName ?? null })),
   };
 }
@@ -943,7 +1001,7 @@ export async function approveMeeting(user: User, meetingId: string): Promise<Act
     const r = await inTx(
       async (tx) => {
         await lockDraftMeeting(tx, meetingId);
-        const src = await docSource(tx, meetingId, stored, user);
+        const src = await docSource(tx, meetingId);
         if (!src) throw new Refusal(NO_MEETING);
         let data: Buffer;
         try {
@@ -1060,7 +1118,7 @@ export async function exportMeeting(
       return retry ? ok(retry) : fail(NO_FROZEN);
     }
   }
-  const src = await docSource(prisma, meetingId, seen, user);
+  const src = await docSource(prisma, meetingId);
   if (!src) return fail(NO_MEETING);
   try {
     const data = fillGenerated(WP_CODE, await loadTemplate(WP_CODE), meetingDocData(src));

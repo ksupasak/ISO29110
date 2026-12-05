@@ -34,6 +34,11 @@ import {
 } from "@/features/meetings/service";
 import { GET as exportRoute } from "@/app/api/meetings/[id]/export/route";
 import { GET as fileRoute } from "@/app/api/files/[id]/route";
+import PizZip from "pizzip";
+import { meetingHeaderValue } from "@/app/(app)/projects/[code]/meetings/form-values";
+
+const docText = (buf: Buffer) =>
+  [...new PizZip(buf).file("word/document.xml")!.asText().matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join("");
 
 const NO_MEETING = { ok: false, error: "ไม่พบการประชุม" };
 const NO_ITEM = { ok: false, error: "ไม่พบรายการ" };
@@ -216,9 +221,11 @@ describe("reads", () => {
     expect(await listIssuesForTask(outsider, t.id)).toEqual([]);
   });
 
-  test("previous meeting and carried-from of an invisible meeting are hidden on a visible record", async () => {
+  test("previous meeting and carried-from of an invisible meeting are hidden on a visible record (made private later)", async () => {
+    await prisma.meeting.update({ where: { id: priv.id }, data: { type: "INTERNAL" } });
     const it = must(await addItem(creator, priv.id, { kind: "OPEN_ISSUE", text: "ยกไป" }));
     const next = must(await createMeeting(pm, pid, { topic: "ถัดไป", meetingDate: d("2026-12-08"), previousId: priv.id }));
+    await prisma.meeting.update({ where: { id: priv.id }, data: { type: "PRIVATE" } });
     const asPm = await getMeeting(pm, pid, next.code);
     expect(asPm?.previous?.code).toBe(priv.code);
     expect(asPm?.previousHidden).toBe(false);
@@ -226,7 +233,8 @@ describe("reads", () => {
     const asOther = await getMeeting(other, pid, next.code);
     expect(asOther?.previous).toBeNull();
     expect(asOther?.previousHidden).toBe(true);
-    expect(asOther?.items[0].carriedFrom).toEqual({ itemId: it.id, meetingCode: null });
+    expect(asOther?.previousId).toBeNull();
+    expect(asOther?.items[0].carriedFrom).toEqual({ itemId: null, meetingCode: null });
   });
 });
 
@@ -239,13 +247,121 @@ describe("previous meeting and carry-forward", () => {
     const mine = must(await createMeeting(an2, pid, { topic: "x", meetingDate: d("2026-12-08") }));
     expect(await updateMeeting(an2, mine.id, { previousId: priv.id })).toEqual(refused);
     // a visible user may
-    const ok = must(await createMeeting(creator, pid, { topic: "y", meetingDate: d("2026-12-09"), previousId: priv.id }));
+    const ok = must(await createMeeting(creator, pid, { topic: "y", meetingDate: d("2026-12-09"), previousId: priv.id, type: "PRIVATE" }));
     expect(await prisma.meetingItem.count({ where: { meetingId: ok.id } })).toBe(1);
   });
 
   test("an unchanged hidden previous meeting does not block saving the record", async () => {
-    const next = must(await createMeeting(pm, pid, { topic: "ถัดไป", meetingDate: d("2026-12-08"), previousId: priv.id }));
+    const next = must(await createMeeting(pm, pid, { topic: "ถัดไป", meetingDate: d("2026-12-08"), previousId: priv.id, type: "PRIVATE" }));
+    must(await addAttendee(pm, next.id, { userId: an2.id }));
     expect((await updateMeeting(an2, next.id, { previousId: priv.id, previousNote: "หมายเหตุ" })).ok).toBe(true);
+  });
+
+  test("editing only the note of a record whose previous meeting is hidden keeps the link; the detail carries no hidden id", async () => {
+    const next = must(await createMeeting(pm, pid, { topic: "ถัดไป", meetingDate: d("2026-12-08"), previousId: priv.id, type: "PRIVATE" }));
+    must(await addAttendee(pm, next.id, { userId: an2.id }));
+    const seen = await getMeeting(an2, pid, next.code);
+    expect(seen?.previousHidden).toBe(true);
+    expect(seen?.previousId).toBeNull();
+    expect(seen?.previous).toBeNull();
+    // the edit form gets no id to post and is told to show the fixed line instead of the select
+    expect(meetingHeaderValue(seen!)).toMatchObject({ previousId: "", previousHidden: true });
+    must(await updateMeeting(an2, next.id, { previousNote: "แก้หมายเหตุ" }));
+    const stored = await prisma.meeting.findUniqueOrThrow({ where: { id: next.id } });
+    expect(stored.previousId).toBe(priv.id);
+    expect(stored.previousNote).toBe("แก้หมายเหตุ");
+  });
+
+  test("a hidden and a missing previous meeting give the same answer, before the loop check", async () => {
+    const mine = must(await createMeeting(an2, pid, { topic: "x", meetingDate: d("2026-12-08"), type: "PRIVATE" }));
+    const refused = { ok: false, error: "ไม่พบรายการที่เลือกในโครงการนี้" };
+    expect(await updateMeeting(an2, mine.id, { previousId: priv.id })).toEqual(refused);
+    expect(await updateMeeting(an2, mine.id, { previousId: "nope" })).toEqual(refused);
+    // priv -> mine would be a loop if mine pointed back at priv: still answered as not found, not as a loop
+    await prisma.meeting.update({ where: { id: priv.id }, data: { previousId: mine.id } });
+    expect(await updateMeeting(an2, mine.id, { previousId: priv.id })).toEqual(refused);
+  });
+});
+
+const PREV_PRIVATE = { ok: false, error: "การประชุมครั้งก่อนเป็นแบบส่วนตัว การประชุมที่อ้างถึงต้องเป็นแบบส่วนตัวด้วย หรือไม่ระบุการประชุมครั้งก่อน" };
+const CARRIED_PRIVATE = {
+  ok: false,
+  error: "การประชุมนี้มีประเด็นที่ยกมาจากการประชุมแบบส่วนตัว การประชุมนี้ต้องเป็นแบบส่วนตัวด้วย",
+};
+
+describe("a private previous meeting", () => {
+  test("create refuses it unless the new meeting is private too; nothing is carried", async () => {
+    must(await addItem(creator, priv.id, { kind: "OPEN_ISSUE", text: "ลับ" }));
+    for (const type of ["INTERNAL", "EXTERNAL", undefined] as const) {
+      expect(await createMeeting(pm, pid, { topic: "x", meetingDate: d("2026-12-08"), previousId: priv.id, type })).toEqual(PREV_PRIVATE);
+    }
+    expect(await prisma.meeting.count()).toBe(1);
+    const ok = must(await createMeeting(pm, pid, { topic: "x", meetingDate: d("2026-12-08"), previousId: priv.id, type: "PRIVATE" }));
+    expect(await prisma.meetingItem.count({ where: { meetingId: ok.id } })).toBe(1);
+  });
+
+  test("update refuses setting it on a non-private meeting, and making the meeting non-private while it is set", async () => {
+    const pub = must(await createMeeting(pm, pid, { topic: "ปกติ", meetingDate: d("2026-12-08") }));
+    expect(await updateMeeting(pm, pub.id, { previousId: priv.id })).toEqual(PREV_PRIVATE);
+    const sec = must(await createMeeting(pm, pid, { topic: "ลับ 2", meetingDate: d("2026-12-09"), previousId: priv.id, type: "PRIVATE" }));
+    expect(await updateMeeting(pm, sec.id, { type: "EXTERNAL" })).toEqual(PREV_PRIVATE);
+    expect(await updateMeeting(pm, sec.id, { type: "INTERNAL", previousId: priv.id })).toEqual(PREV_PRIVATE);
+    // clearing the previous meeting in the same edit is fine
+    expect((await updateMeeting(pm, sec.id, { type: "INTERNAL", previousId: null })).ok).toBe(true);
+  });
+
+  test("a private meeting holding issues carried from a private meeting stays private", async () => {
+    must(await addItem(creator, priv.id, { kind: "OPEN_ISSUE", text: "ลับ" }));
+    const sec = must(await createMeeting(pm, pid, { topic: "ลับ 2", meetingDate: d("2026-12-09"), previousId: priv.id, type: "PRIVATE" }));
+    must(await updateMeeting(pm, sec.id, { previousId: null }));
+    expect(await updateMeeting(pm, sec.id, { type: "INTERNAL" })).toEqual(CARRIED_PRIVATE);
+    expect((await prisma.meeting.findUniqueOrThrow({ where: { id: sec.id } })).type).toBe("PRIVATE");
+  });
+
+  test("editing other fields of an existing meeting is not blocked by the rule", async () => {
+    const legacy = must(await createMeeting(pm, pid, { topic: "เก่า", meetingDate: d("2026-12-09") }));
+    await prisma.meeting.update({ where: { id: legacy.id }, data: { previousId: priv.id } });
+    expect((await updateMeeting(pm, legacy.id, { topic: "เก่า แก้", previousId: priv.id })).ok).toBe(true);
+  });
+
+  test("approved and draft documents name a private previous meeting neutrally, for every reader", async () => {
+    const next = must(await createMeeting(pm, pid, { topic: "ถัดไป", meetingDate: d("2026-12-08"), previousId: priv.id, type: "PRIVATE" }));
+    must(await updateMeeting(pm, next.id, { previousNote: "ต่อเนื่อง" }));
+    must(await addAttendee(pm, next.id, { userId: an2.id }));
+    for (const u of [pm, an2]) {
+      const text = docText(must(await exportMeeting(u, next.id)).data);
+      expect(text).toContain("อ้างอิงการประชุมที่จำกัดผู้เห็น – ต่อเนื่อง");
+      expect(text).not.toContain(priv.code);
+    }
+    must(await approveMeeting(pm, next.id));
+    for (const u of [pm, an2]) {
+      const text = docText(must(await exportMeeting(u, next.id)).data);
+      expect(text).toContain("อ้างอิงการประชุมที่จำกัดผู้เห็น – ต่อเนื่อง");
+      expect(text).not.toContain(priv.code);
+    }
+  });
+});
+
+describe("attendee changes that would lock the editor out", () => {
+  const LOSES = { ok: false, error: "เปลี่ยนผู้เข้าร่วมไม่ได้ เพราะคุณจะไม่เห็นการประชุมนี้" };
+
+  test("an AN attendee of a private meeting cannot remove or replace themselves; the PM can", async () => {
+    const m = must(await createMeeting(pm, pid, { topic: "ลับ", meetingDate: d("2026-12-08"), type: "PRIVATE" }));
+    const me = must(await addAttendee(pm, m.id, { userId: an2.id }));
+    expect(await removeAttendee(an2, me.id)).toEqual(LOSES);
+    expect(await updateAttendee(an2, me.id, { userId: other.id })).toEqual(LOSES);
+    expect(await updateAttendee(an2, me.id, { fullName: "คนนอก" })).toEqual(LOSES);
+    // a change that keeps them is fine
+    expect((await updateAttendee(an2, me.id, { userId: an2.id, position: "นักวิเคราะห์" })).ok).toBe(true);
+    expect((await removeAttendee(pm, me.id)).ok).toBe(true);
+  });
+
+  test("the creator keeps sight and may remove themselves; non-private meetings are not affected", async () => {
+    const own = must(await addAttendee(creator, priv.id, { userId: creator.id }));
+    expect((await removeAttendee(creator, own.id)).ok).toBe(true);
+    const pub = must(await createMeeting(pm, pid, { topic: "ปกติ", meetingDate: d("2026-12-08") }));
+    const me = must(await addAttendee(pm, pub.id, { userId: an2.id }));
+    expect((await removeAttendee(an2, me.id)).ok).toBe(true);
   });
 });
 

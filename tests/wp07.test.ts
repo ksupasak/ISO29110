@@ -341,11 +341,15 @@ describe("meetingDocData", () => {
   });
 
   test("previous reference", () => {
-    const previous = { code: "MR-2569-01", meetingDate: d("2026-12-15") };
+    const previous = { code: "MR-2569-01", meetingDate: d("2026-12-15"), type: "INTERNAL" as const };
     expect(meetingDocData(source({ previous })).previousRef).toBe("MR-2569-01 วันที่ 15/12/2569");
     expect(meetingDocData(source({ previous, previousNote: "แก้ไขข้อ 2" })).previousRef).toBe("MR-2569-01 วันที่ 15/12/2569 – แก้ไขข้อ 2");
     expect(meetingDocData(source({ previousNote: "จากอีเมล" })).previousRef).toBe("จากอีเมล");
     expect(meetingDocData(source()).previousRef).toBe("ไม่มี");
+    // a private previous meeting is never named: neutral text plus the note
+    const hidden = { ...previous, type: "PRIVATE" as const };
+    expect(meetingDocData(source({ previous: hidden })).previousRef).toBe("อ้างอิงการประชุมที่จำกัดผู้เห็น");
+    expect(meetingDocData(source({ previous: hidden, previousNote: "ต่อเนื่อง" })).previousRef).toBe("อ้างอิงการประชุมที่จำกัดผู้เห็น – ต่อเนื่อง");
   });
 
   test("items by kind in order; open issues with owner, due and effective status", () => {
@@ -420,6 +424,19 @@ describe("meetingDocData", () => {
     expect(s({ organization: "บริษัท ข" }).signer1Position).toBe("บริษัท ข");
     expect(s({ position: "ผู้อำนวยการ", organization: "บริษัท ข" }).signer1Position).toBe("ผู้อำนวยการ — บริษัท ข");
     expect(s({}).signer1Position).toBe("......................................................");
+  });
+
+  test("one signer chosen: the empty slot keeps its default title unless it would repeat the chosen one", () => {
+    const pmSigner = { fullName: "สมชาย ใจดี", position: "หัวหน้าฝ่าย", organization: null, projectRole: "ผู้จัดการโครงการ" };
+    const generic = { title: "ผู้ลงนาม", name: "......................................................", position: "......................................................" };
+    const a = meetingDocData(source({ signer1: pmSigner }));
+    expect(a).toMatchObject({ signer1Title: "ผู้จัดการโครงการ", signer2Title: generic.title, signer2Name: generic.name, signer2Position: generic.position });
+    // the customer default of slot 1 does not repeat a PM in slot 2
+    const b = meetingDocData(source({ signer2: pmSigner }));
+    expect(b).toMatchObject({ signer1Title: "ผู้แทนลูกค้า (Customer)", signer1Position: "ผู้แทนผู้ใช้งานหลัก (Customer)" });
+    const customer = { fullName: "ลูกค้า ก", position: null, organization: "บริษัท ข", projectRole: "ผู้แทนลูกค้า" };
+    expect(meetingDocData(source({ signer2: customer }))).toMatchObject({ signer1Title: "ผู้ลงนาม", signer1Position: generic.position });
+    expect(meetingDocData(source({ signer1: customer }))).toMatchObject({ signer2Title: "ผู้จัดการโครงการ (Project Manager)" });
   });
 
   test("blank data: empty scalars, both boxes unticked, 3 empty rows per list", () => {

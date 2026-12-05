@@ -28,7 +28,8 @@ export type MeetingDocSource = {
   recorder: string | null;
   organizer: string | null;
   purpose: string | null;
-  previous: { code: string; meetingDate: Date } | null;
+  /** A PRIVATE previous meeting is never named in the document (see `previousRef`). */
+  previous: { code: string; meetingDate: Date; type: MeetingType } | null;
   previousNote: string | null;
   nextTopic: string | null;
   nextDate: Date | null;
@@ -70,10 +71,16 @@ function timeRange(start: string | null, end: string | null): string {
   return "";
 }
 
+/** Section 4 text for a private previous meeting: the same for every reader and in the frozen approved copy. */
+export const PRIVATE_PREVIOUS_REF = "อ้างอิงการประชุมที่จำกัดผู้เห็น";
+
 function previousRef(m: MeetingDocSource): string {
   const note = m.previousNote?.trim() ?? "";
   if (m.previous) {
-    const ref = `${m.previous.code} วันที่ ${formatThaiDate(m.previous.meetingDate)}`;
+    const ref =
+      m.previous.type === "PRIVATE"
+        ? PRIVATE_PREVIOUS_REF
+        : `${m.previous.code} วันที่ ${formatThaiDate(m.previous.meetingDate)}`;
     return note ? `${ref} – ${note}` : ref;
   }
   return note || "ไม่มี";
@@ -87,16 +94,27 @@ const UNSIGNED = {
   2: { title: "ผู้จัดการโครงการ (Project Manager)", name: DOTS, position: "ผู้จัดการโครงการ (Project Manager)" },
 } as const;
 
+/** An open slot that would repeat the other signer's role: generic heading, lines to fill by hand. */
+const GENERIC_SLOT = { title: "ผู้ลงนาม", name: DOTS, position: DOTS };
+
+const signerTitle = (signer: MeetingDocSigner) => signer.projectRole || signer.position || "ผู้ลงนาม";
+
+/** The default title without its English part: `ผู้จัดการโครงการ (Project Manager)` → `ผู้จัดการโครงการ`. */
+const titleBase = (title: string) => title.replace(/\s*\([^)]*\)\s*$/, "").trim();
+
 /**
  * `{signerNTitle}`, `{signerNName}`, `{signerNPosition}`. The heading reads `ลงชื่อ<title>`: a Thai title follows
- * directly (ลงชื่อผู้จัดการโครงการ), any other gets a space (ลงชื่อ Project Sponsor).
+ * directly (ลงชื่อผู้จัดการโครงการ), any other gets a space (ลงชื่อ Project Sponsor). An open slot keeps the form's
+ * default text, unless the other slot's signer already has that role: then it reads `ผู้ลงนาม` with dotted lines.
  */
-function signerTags(no: 1 | 2, signer: MeetingDocSigner | null): Record<string, string> {
+function signerTags(no: 1 | 2, signer: MeetingDocSigner | null, other: MeetingDocSigner | null): Record<string, string> {
   let text: { title: string; name: string; position: string } = UNSIGNED[no];
   if (signer) {
-    const title = signer.projectRole || signer.position || "ผู้ลงนาม";
+    const title = signerTitle(signer);
     const position = [signer.position, signer.organization].filter(Boolean).join(" — ");
     text = { title: /^[\u0E00-\u0E7F]/.test(title) ? title : ` ${title}`, name: signer.fullName, position: position || DOTS };
+  } else if (other && titleBase(signerTitle(other)) === titleBase(UNSIGNED[no].title)) {
+    text = GENERIC_SLOT;
   }
   return { [`signer${no}Title`]: text.title, [`signer${no}Name`]: text.name, [`signer${no}Position`]: text.position };
 }
@@ -148,8 +166,8 @@ export function meetingDocData(m: MeetingDocSource): Record<string, unknown> {
     nextDate: formatThaiDate(m.nextDate),
     nextTime: timeRange(m.nextStartTime, m.nextEndTime),
     nextPlace: s(m.nextPlace),
-    ...signerTags(1, m.signer1),
-    ...signerTags(2, m.signer2),
+    ...signerTags(1, m.signer1, m.signer2),
+    ...signerTags(2, m.signer2, m.signer1),
   };
 }
 
@@ -168,7 +186,7 @@ const SAMPLE: MeetingDocSource = {
   recorder: "สมหญิง รักงาน (นักวิเคราะห์)",
   organizer: "สมชาย ใจดี (ผู้จัดการโครงการ)",
   purpose: "ทบทวนความคืบหน้าและประเด็นค้าง",
-  previous: { code: "MR-2569-02", meetingDate: d("2026-12-01") },
+  previous: { code: "MR-2569-02", meetingDate: d("2026-12-01"), type: "INTERNAL" },
   previousNote: null,
   nextTopic: "ติดตามความคืบหน้า ครั้งที่ 2",
   nextDate: d("2026-12-29"),
@@ -225,8 +243,8 @@ const BLANK: Record<string, unknown> = {
   nextDate: "",
   nextTime: "",
   nextPlace: "",
-  ...signerTags(1, null),
-  ...signerTags(2, null),
+  ...signerTags(1, null, null),
+  ...signerTags(2, null, null),
 };
 
 export const WP07 = defineGeneratedWp({

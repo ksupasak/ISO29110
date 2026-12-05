@@ -15,6 +15,8 @@ export type MeetingHeaderValue = {
   organizer: string;
   purpose: string;
   previousId: string;
+  /** The stored previous meeting is one the viewer may not see: the form shows a fixed line and never posts it. */
+  previousHidden: boolean;
   previousNote: string;
   nextTopic: string;
   nextDate: string;
@@ -36,6 +38,7 @@ export function meetingHeaderValue(m: MeetingDetail): MeetingHeaderValue {
     organizer: m.organizer ?? "",
     purpose: m.purpose ?? "",
     previousId: m.previousId ?? "",
+    previousHidden: m.previousHidden,
     previousNote: m.previousNote ?? "",
     nextTopic: m.nextTopic ?? "",
     nextDate: isoDate(m.nextDate),

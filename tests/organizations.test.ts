@@ -72,6 +72,14 @@ describe("organization CRUD", () => {
     expect((await updateOrganization(admin, other.id, { name: "OTHER", kind: "CUSTOMER", active: true })).ok).toBe(true);
   });
 
+  test("_ and % in a name are plain characters, not wildcards", async () => {
+    must(await createOrganization(admin, { name: "AxB", kind: "CUSTOMER" }));
+    must(await createOrganization(admin, { name: "Pre 50 Co", kind: "CUSTOMER" }));
+    expect((await createOrganization(admin, { name: "A_B", kind: "CUSTOMER" })).ok).toBe(true);
+    expect((await createOrganization(admin, { name: "Pre%Co", kind: "CUSTOMER" })).ok).toBe(true);
+    expect((await createOrganization(admin, { name: "a_b", kind: "CUSTOMER" })).ok).toBe(false);
+  });
+
   test("update and delete of a missing organization", async () => {
     expect((await updateOrganization(admin, "nope", { name: "x", kind: "COMPANY", active: true })).ok).toBe(false);
     expect((await deleteOrganization(admin, "nope")).ok).toBe(false);

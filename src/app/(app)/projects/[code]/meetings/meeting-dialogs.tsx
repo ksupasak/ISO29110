@@ -113,7 +113,7 @@ export function MeetingFieldsDialog({
   return (
     <FormDialog title={GROUP_TITLE[group]} trigger={GROUP_TITLE[group]} triggerIcon="edit" iconOnly action={updateMeetingAction}>
       {(v) => {
-        const val = (k: keyof MeetingHeaderValue) => v[k] ?? meeting[k];
+        const val = (k: Exclude<keyof MeetingHeaderValue, "previousHidden">) => v[k] ?? meeting[k];
         return (
           <>
             <input type="hidden" name="meetingId" value={meeting.id} />
@@ -137,10 +137,17 @@ export function MeetingFieldsDialog({
             {group === "purpose" && <FloatingTextarea id="purpose" label="วัตถุประสงค์การประชุม" defaultValue={val("purpose")} />}
             {group === "previous" && (
               <>
-                <FloatingSelect key={`prev-${v.previousId ?? ""}`} id="previousId" label="การประชุมครั้งก่อน" defaultValue={val("previousId")}>
-                  <Opt options={previousOptions} empty="ไม่มี" />
-                </FloatingSelect>
-                <div className="form-text mt-0">ประเด็นค้างจะถูกยกมาเฉพาะตอนสร้างการประชุมเท่านั้น การเปลี่ยนการประชุมครั้งก่อนที่นี่ไม่ยกประเด็นมาเพิ่ม</div>
+                {meeting.previousHidden ? (
+                  // No previousId field at all: saving the note leaves the stored (hidden) link as it is.
+                  <p className="mb-0">การประชุมครั้งก่อน: จำกัดผู้เห็น</p>
+                ) : (
+                  <>
+                    <FloatingSelect key={`prev-${v.previousId ?? ""}`} id="previousId" label="การประชุมครั้งก่อน" defaultValue={val("previousId")}>
+                      <Opt options={previousOptions} empty="ไม่มี" />
+                    </FloatingSelect>
+                    <div className="form-text mt-0">ประเด็นค้างจะถูกยกมาเฉพาะตอนสร้างการประชุมเท่านั้น การเปลี่ยนการประชุมครั้งก่อนที่นี่ไม่ยกประเด็นมาเพิ่ม</div>
+                  </>
+                )}
                 <FloatingTextarea id="previousNote" label="หมายเหตุ" rows={3} defaultValue={val("previousNote")} />
               </>
             )}
