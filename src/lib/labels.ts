@@ -1,7 +1,9 @@
 import type {
   MeetingItemKind,
   MeetingStatus,
+  MeetingType,
   OpenIssueStatus,
+  OrgKind,
   ProjectRole,
   ProjectStatus,
   RequirementStatus,
@@ -26,6 +28,16 @@ export const ROLE_LABEL: Record<ProjectRole, string> = {
   QA: "ผู้ทดสอบ",
   VIEWER: "ผู้ดูข้อมูล",
 };
+
+export const ORG_KIND_LABEL: Record<OrgKind, string> = {
+  COMPANY: "บริษัท",
+  CUSTOMER: "ลูกค้า",
+};
+
+/** Picker label for a person: "ชื่อ — หน่วยงาน" when they have an organization, else just the name. */
+export function withOrganization(fullName: string, organizationName: string | null): string {
+  return organizationName ? `${fullName} — ${organizationName}` : fullName;
+}
 
 export const ROLE_ORDER: readonly ProjectRole[] = ["PM", "TL", "AN", "PR", "QA", "VIEWER"];
 
@@ -128,6 +140,29 @@ export const MEETING_STATUS_LABEL: Record<MeetingStatus, string> = {
   DRAFT: "Draft",
   APPROVED: "Approved",
 };
+
+export const MEETING_TYPE_LABEL: Record<MeetingType, string> = {
+  INTERNAL: "ภายใน",
+  EXTERNAL: "ภายนอก (กับลูกค้า)",
+  PRIVATE: "ส่วนตัว (จำกัดผู้เห็น)",
+};
+
+/** The type in one word: badges and the WP07 document. */
+export const MEETING_TYPE_SHORT_LABEL: Record<MeetingType, string> = {
+  INTERNAL: "ภายใน",
+  EXTERNAL: "ภายนอก",
+  PRIVATE: "ส่วนตัว",
+};
+
+/** Help line under the type select for ส่วนตัว. */
+export const PRIVATE_MEETING_HELP = "เห็นได้เฉพาะผู้เข้าร่วม ผู้จัดการโครงการ ผู้สร้าง และผู้ดูแลระบบ";
+
+const MEETING_TYPE_VARIANT = { INTERNAL: "secondary", EXTERNAL: "info", PRIVATE: "warning" } as const satisfies Record<MeetingType, string>;
+
+/** Bootstrap colour for a meeting type: internal grey, external blue, private amber. */
+export function meetingTypeVariant(type: MeetingType): (typeof MEETING_TYPE_VARIANT)[MeetingType] {
+  return MEETING_TYPE_VARIANT[type];
+}
 
 /** The four item sections of the WP07 template (headings 5-8). */
 export const MEETING_ITEM_KIND_LABEL: Record<MeetingItemKind, string> = {

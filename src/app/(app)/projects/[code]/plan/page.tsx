@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/current-user";
 import { can, getActor } from "@/lib/authz";
 import { formatThaiDate } from "@/lib/dates";
-import { TASK_KIND_LABEL, TASK_STATUS_LABEL } from "@/lib/labels";
+import { TASK_KIND_LABEL, TASK_STATUS_LABEL, withOrganization } from "@/lib/labels";
 import { getProjectByCode } from "@/features/projects/service";
 import { listMembers } from "@/features/members/service";
 import { TASK_KINDS, TASK_STATUSES, listPlan, type PlanFilter } from "@/features/plan/service";
@@ -48,7 +48,7 @@ export default async function PlanPage({ params, searchParams }: PageProps<"/pro
       (!filter.assigneeId || t.assigneeId === filter.assigneeId) &&
       (!filter.kind || t.kind === filter.kind),
   );
-  const memberOptions = members.map((m) => ({ id: m.userId, label: m.fullName }));
+  const memberOptions = members.map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }));
   const milestoneOptions = all.milestones.map((m) => ({ id: m.id, label: `${m.code} ${m.name}` }));
   const parentOptions = all.tasks.map((t) => ({ id: t.id, label: `${t.code} ${t.title}` }));
   const base = `/projects/${project.code}`;

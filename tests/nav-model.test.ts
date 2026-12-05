@@ -4,7 +4,7 @@ const labels = (path: string, isAdmin: boolean) => navSections(path, isAdmin).ma
 
 describe("navSections", () => {
   test("global links: admins also see users, non-admins do not", () => {
-    expect(labels("/", true)[0]).toEqual(["โครงการ", "ผู้ใช้งาน", "ตั้งค่า AI", "Template"]);
+    expect(labels("/", true)[0]).toEqual(["โครงการ", "ผู้ใช้งาน", "หน่วยงาน", "ตั้งค่า AI", "Template"]);
     expect(labels("/", false)[0]).toEqual(["โครงการ"]);
   });
 
@@ -74,6 +74,21 @@ describe("AI settings entry", () => {
 test("change-password page breadcrumb", () => {
   expect(breadcrumbs("/account/password")).toEqual([{ label: "เปลี่ยนรหัสผ่าน" }]);
   expect(navSections("/account/password", false)).toHaveLength(1);
+});
+
+describe("organization pages", () => {
+  test("admins see หน่วยงาน linking to /admin/organizations, non-admins do not", () => {
+    const link = navSections("/", true)[0].links.find((l) => l.label === "หน่วยงาน");
+    expect(link).toMatchObject({ href: "/admin/organizations", icon: "apartment", active: false });
+    expect(navSections("/", false)[0].links.some((l) => l.href === "/admin/organizations")).toBe(false);
+    expect(navSections("/admin/organizations", true)[0].links.filter((l) => l.active).map((l) => l.label)).toEqual(["หน่วยงาน"]);
+    expect(breadcrumbs("/admin/organizations")).toEqual([{ label: "หน่วยงาน" }]);
+  });
+
+  test("my-organization page breadcrumb", () => {
+    expect(breadcrumbs("/account/organization")).toEqual([{ label: "หน่วยงานของฉัน" }]);
+    expect(navSections("/account/organization", false)).toHaveLength(1);
+  });
 });
 
 describe("Template entry", () => {

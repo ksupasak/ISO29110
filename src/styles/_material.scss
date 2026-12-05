@@ -46,6 +46,14 @@ body {
   .card-title { color: $white; }
 }
 
+/** The ESM icon (public/brand/esm-icon.svg) where a header shows the product mark. */
+.brand-mark {
+  display: block;
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
 .card-header-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -172,6 +180,12 @@ body {
   font-weight: 500;
   line-height: 1.25;
   border-radius: $border-radius-pill;
+
+  // A glyph inside a chip (e.g. the lock of a private meeting) sits at text size.
+  > .material-symbols-outlined {
+    font-size: 1.1em;
+    margin-right: .25em;
+  }
 }
 
 @each $variant in info, success, danger, warning {

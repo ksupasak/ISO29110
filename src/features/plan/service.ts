@@ -6,6 +6,7 @@ import { inUse, isForeignKeyError, naturalCompare, writing } from "@/lib/in-use"
 import { fail, ok, type ActionResult } from "@/lib/result";
 import { nextCode } from "@/lib/sequence";
 import { parseInput } from "@/lib/validation";
+import { CODE_AND_VISIBILITY, meetingCodesFor } from "@/features/meetings/visibility";
 
 const FORBIDDEN = "ไม่มีสิทธิ์ดำเนินการ";
 const NO_TASK = "ไม่พบ Task";
@@ -299,16 +300,18 @@ export async function deleteTask(user: User, taskId: string): Promise<ActionResu
       children: { select: { code: true } },
       requirements: { select: { requirement: { select: { code: true } } } },
       components: { select: { component: { select: { code: true } } } },
-      meetingItems: { select: { meeting: { select: { code: true } } } },
+      meetingItems: { select: { meeting: { select: CODE_AND_VISIBILITY } } },
     },
   });
   if (!stored) return fail(NO_TASK);
-  if (!can(await getActor(user, stored.projectId), "plan.manage")) return fail(FORBIDDEN);
+  const actor = await getActor(user, stored.projectId);
+  if (!can(actor, "plan.manage")) return fail(FORBIDDEN);
   const refs = [
     ...stored.children.map((c) => c.code),
     ...stored.requirements.map((r) => r.requirement.code),
     ...stored.components.map((c) => c.component.code),
-    ...new Set(stored.meetingItems.map((i) => i.meeting.code)),
+    // A meeting the caller may not see is named only as such.
+    ...meetingCodesFor(actor, user, stored.meetingItems.map((i) => i.meeting)),
   ];
   if (refs.length > 0) return inUse(refs);
   try {

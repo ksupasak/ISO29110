@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { can, getActor } from "@/lib/authz";
 import { fail, ok, type ActionResult } from "@/lib/result";
 import { parseInput } from "@/lib/validation";
+import { compareByOrganization } from "@/features/organizations/service";
 
 const FORBIDDEN = "ไม่มีสิทธิ์ดำเนินการ";
 const PRIMARY_NOT_IN_ROLES = "บทบาทหลักต้องอยู่ในบทบาทที่เลือก";
@@ -14,13 +15,14 @@ export type MemberView = {
   userId: string;
   fullName: string;
   position: string | null;
+  organizationName: string | null;
   roles: ProjectRole[];
   primaryRole: ProjectRole;
   /** 2-decimal string, or null when unset or when the caller may not see rates. */
   dailyRate: string | null;
 };
 
-export type AssignableUser = { id: string; fullName: string; position: string | null };
+export type AssignableUser = { id: string; fullName: string; position: string | null; organizationName: string | null };
 
 const roleSchema = z.enum(["PM", "TL", "AN", "PR", "QA", "VIEWER"]);
 const rolesSchema = z
@@ -111,33 +113,43 @@ export async function removeMember(user: User, memberId: string): Promise<Action
   return ok(null);
 }
 
-/** Team of a project. Empty for callers who cannot view it; dailyRate only for those who may see rates. */
+/**
+ * Team of a project, ordered by organization then name. Empty for callers who cannot view it; dailyRate only for
+ * those who may see rates.
+ */
 export async function listMembers(user: User, projectId: string): Promise<MemberView[]> {
   const actor = await getActor(user, projectId);
   if (!can(actor, "project.view")) return [];
   const showRate = can(actor, "member.viewRate");
   const rows = await prisma.projectMember.findMany({
     where: { projectId },
-    include: { user: { select: { fullName: true, position: true } } },
+    include: { user: { select: { fullName: true, position: true, organization: { select: { name: true } } } } },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  return rows.map((m) => ({
+  const members = rows.map((m) => ({
     id: m.id,
     userId: m.userId,
     fullName: m.user.fullName,
     position: m.user.position,
+    organizationName: m.user.organization?.name ?? null,
     roles: m.roles,
     primaryRole: m.primaryRole,
     dailyRate: showRate && m.dailyRate ? m.dailyRate.toFixed(2) : null,
   }));
+  return members.sort(compareByOrganization);
 }
 
-/** Active users not yet in the project, for the "add member" picker. Only callers who can manage members. */
+/**
+ * Active users not yet in the project, for the "add member" picker, ordered by organization then name. Only callers
+ * who can manage members.
+ */
 export async function listAssignableUsers(user: User, projectId: string): Promise<AssignableUser[]> {
   if (!can(await getActor(user, projectId), "member.manage")) return [];
-  return prisma.user.findMany({
+  const rows = await prisma.user.findMany({
     where: { active: true, memberships: { none: { projectId } } },
-    select: { id: true, fullName: true, position: true },
-    orderBy: { fullName: "asc" },
+    select: { id: true, fullName: true, position: true, organization: { select: { name: true } } },
   });
+  return rows
+    .map(({ organization, ...u }) => ({ ...u, organizationName: organization?.name ?? null }))
+    .sort(compareByOrganization);
 }

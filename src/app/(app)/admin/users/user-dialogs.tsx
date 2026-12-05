@@ -11,7 +11,30 @@ import { FormDialog } from "@/components/form-dialog";
 import { FloatingField, FloatingSelect } from "@/components/form-fields";
 import { IconButton } from "@/components/icon-button";
 
-type UserRow = { id: string; username: string; fullName: string; position: string | null; systemRole: "ADMIN" | "USER" };
+type UserRow = {
+  id: string;
+  username: string;
+  fullName: string;
+  position: string | null;
+  systemRole: "ADMIN" | "USER";
+  organizationId: string | null;
+  organizationName: string | null;
+};
+
+/** Organization choice: active organizations, plus the user's current one even if it was deactivated since. */
+export type OrgOption = { id: string; name: string };
+
+function OrganizationSelect({ options, defaultValue, current }: { options: OrgOption[]; defaultValue: string; current?: OrgOption }) {
+  const all = current && !options.some((o) => o.id === current.id) ? [...options, current] : options;
+  return (
+    <FloatingSelect key={defaultValue} id="organizationId" label="หน่วยงาน" defaultValue={defaultValue}>
+      <option value="">ไม่ระบุ</option>
+      {all.map((o) => (
+        <option key={o.id} value={o.id}>{o.name}</option>
+      ))}
+    </FloatingSelect>
+  );
+}
 
 function RoleSelect({ defaultValue }: { defaultValue: "ADMIN" | "USER" }) {
   return (
@@ -22,7 +45,7 @@ function RoleSelect({ defaultValue }: { defaultValue: "ADMIN" | "USER" }) {
   );
 }
 
-export function CreateUserDialog() {
+export function CreateUserDialog({ organizations }: { organizations: OrgOption[] }) {
   return (
     <FormDialog title="เพิ่มผู้ใช้งาน" trigger="เพิ่มผู้ใช้งาน" action={createUserAction} submitLabel="บันทึก" triggerIcon="person_add" triggerVariant="primary">
       {(v) => (
@@ -32,13 +55,15 @@ export function CreateUserDialog() {
           <FloatingField id="position" label="ตำแหน่ง" defaultValue={v.position} />
           <FloatingField id="password" label="รหัสผ่าน (อย่างน้อย 8 ตัวอักษร)" type="password" required autoComplete="new-password" />
           <RoleSelect defaultValue={v.systemRole === "ADMIN" ? "ADMIN" : "USER"} />
+          <OrganizationSelect options={organizations} defaultValue={v.organizationId ?? ""} />
         </>
       )}
     </FormDialog>
   );
 }
 
-export function EditUserDialog({ user }: { user: UserRow }) {
+export function EditUserDialog({ user, organizations }: { user: UserRow; organizations: OrgOption[] }) {
+  const current = user.organizationId && user.organizationName ? { id: user.organizationId, name: user.organizationName } : undefined;
   return (
     <FormDialog title={`แก้ไข ${user.username}`} trigger="แก้ไข" action={updateUserAction} submitLabel="บันทึก" triggerIcon="edit" iconOnly>
       {(v) => (
@@ -47,6 +72,7 @@ export function EditUserDialog({ user }: { user: UserRow }) {
           <FloatingField id="fullName" label="ชื่อ-นามสกุล" required defaultValue={v.fullName ?? user.fullName} />
           <FloatingField id="position" label="ตำแหน่ง" defaultValue={v.position ?? user.position ?? ""} />
           <RoleSelect defaultValue={(v.systemRole ?? user.systemRole) === "ADMIN" ? "ADMIN" : "USER"} />
+          <OrganizationSelect options={organizations} current={current} defaultValue={v.organizationId ?? user.organizationId ?? ""} />
         </>
       )}
     </FormDialog>

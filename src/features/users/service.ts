@@ -5,6 +5,7 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { hashToken } from "@/lib/auth/session";
 import { fail, ok, type ActionResult } from "@/lib/result";
 import { parseInput } from "@/lib/validation";
+import { compareByOrganization } from "@/features/organizations/service";
 
 const FORBIDDEN = "ไม่มีสิทธิ์ดำเนินการ";
 
@@ -16,6 +17,8 @@ export type UserSummary = {
   position: string | null;
   systemRole: SystemRole;
   active: boolean;
+  organizationId: string | null;
+  organizationName: string | null;
 };
 
 const SUMMARY_SELECT = {
@@ -25,7 +28,15 @@ const SUMMARY_SELECT = {
   position: true,
   systemRole: true,
   active: true,
+  organizationId: true,
+  organization: { select: { name: true } },
 } as const;
+
+type SummaryRow = Prisma.UserGetPayload<{ select: typeof SUMMARY_SELECT }>;
+
+function toSummary({ organization, ...u }: SummaryRow): UserSummary {
+  return { ...u, organizationName: organization?.name ?? null };
+}
 
 const passwordSchema = z.string().min(8, "รหัสผ่านต้องยาวอย่างน้อย 8 ตัวอักษร");
 const fullNameSchema = z.string().trim().min(1, "กรุณากรอกชื่อ-นามสกุล");
@@ -35,6 +46,11 @@ const positionSchema = z
   .optional()
   .transform((v) => (v ? v : null));
 const systemRoleSchema = z.enum(["ADMIN", "USER"]);
+/** undefined = leave unchanged (update) / none (create); null or "" = no organization. */
+const organizationIdSchema = z
+  .string()
+  .nullish()
+  .transform((v) => (v === undefined ? undefined : v || null));
 
 const createSchema = z.object({
   username: z
@@ -45,8 +61,14 @@ const createSchema = z.object({
   position: positionSchema,
   password: passwordSchema,
   systemRole: systemRoleSchema,
+  organizationId: organizationIdSchema,
 });
-const updateSchema = z.object({ fullName: fullNameSchema, position: positionSchema, systemRole: systemRoleSchema });
+const updateSchema = z.object({
+  fullName: fullNameSchema,
+  position: positionSchema,
+  systemRole: systemRoleSchema,
+  organizationId: organizationIdSchema,
+});
 
 export type CreateUserInput = z.input<typeof createSchema>;
 export type UpdateUserInput = z.input<typeof updateSchema>;
@@ -59,19 +81,41 @@ function isUniqueViolation(e: unknown): boolean {
   return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
 }
 
+const NO_ORGANIZATION = "ไม่พบหน่วยงานที่เลือก";
+
+/**
+ * An admin may assign any existing organization; an inactive one only if the user already has it
+ * (deactivation hides it from pickers but keeps it on existing users).
+ */
+async function organizationAllowed(organizationId: string | null | undefined, userId?: string): Promise<boolean> {
+  if (!organizationId) return true;
+  const org = await prisma.organization.findUnique({ where: { id: organizationId }, select: { active: true } });
+  if (!org) return false;
+  if (org.active) return true;
+  if (!userId) return false;
+  const current = await prisma.user.findUnique({ where: { id: userId }, select: { organizationId: true } });
+  return current?.organizationId === organizationId;
+}
+
+function isForeignKeyViolation(e: unknown): boolean {
+  return e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003";
+}
+
 export async function createUser(admin: User, input: CreateUserInput): Promise<ActionResult<UserSummary>> {
   if (!isAdmin(admin)) return fail(FORBIDDEN);
   const parsed = parseInput(createSchema, input);
   if (!parsed.ok) return parsed;
   const { password, ...rest } = parsed.data;
+  if (!(await organizationAllowed(rest.organizationId))) return fail(NO_ORGANIZATION);
   try {
     const user = await prisma.user.create({
       data: { ...rest, passwordHash: await hashPassword(password) },
       select: SUMMARY_SELECT,
     });
-    return ok(user);
+    return ok(toSummary(user));
   } catch (e) {
     if (isUniqueViolation(e)) return fail("ชื่อผู้ใช้นี้ถูกใช้แล้ว");
+    if (isForeignKeyViolation(e)) return fail(NO_ORGANIZATION);
     throw e;
   }
 }
@@ -85,7 +129,13 @@ export async function updateUser(admin: User, id: string, input: UpdateUserInput
   }
   const existing = await prisma.user.findUnique({ where: { id }, select: { id: true } });
   if (!existing) return fail("ไม่พบผู้ใช้");
-  return ok(await prisma.user.update({ where: { id }, data: parsed.data, select: SUMMARY_SELECT }));
+  if (!(await organizationAllowed(parsed.data.organizationId, id))) return fail(NO_ORGANIZATION);
+  try {
+    return ok(toSummary(await prisma.user.update({ where: { id }, data: parsed.data, select: SUMMARY_SELECT })));
+  } catch (e) {
+    if (isForeignKeyViolation(e)) return fail(NO_ORGANIZATION);
+    throw e;
+  }
 }
 
 export async function setUserActive(admin: User, id: string, active: boolean): Promise<ActionResult<UserSummary>> {
@@ -98,7 +148,7 @@ export async function setUserActive(admin: User, id: string, active: boolean): P
     // Deactivation takes effect immediately: drop any live sessions.
     ...(active ? [] : [prisma.session.deleteMany({ where: { userId: id } })]),
   ]);
-  return ok(user);
+  return ok(toSummary(user));
 }
 
 export async function resetPassword(admin: User, id: string, password: string): Promise<ActionResult<null>> {
@@ -137,5 +187,6 @@ export async function changeOwnPassword(
 
 export async function listUsers(admin: User): Promise<ActionResult<UserSummary[]>> {
   if (!isAdmin(admin)) return fail(FORBIDDEN);
-  return ok(await prisma.user.findMany({ select: SUMMARY_SELECT, orderBy: { username: "asc" } }));
+  const rows = await prisma.user.findMany({ select: SUMMARY_SELECT, orderBy: { username: "asc" } });
+  return ok(rows.map(toSummary).sort(compareByOrganization));
 }

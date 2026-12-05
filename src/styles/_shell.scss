@@ -47,25 +47,16 @@ $topbar-height: 4rem;
     text-decoration: none;
   }
 
+  // The navy ESM mark needs a light ring to stand out on the navy sidebar.
+  .brand-mark {
+    border-radius: .4rem;
+    box-shadow: 0 0 0 1px rgba($white, .35);
+  }
+
   .app-offcanvas & {
     flex: 1 1 auto;
     border-bottom: 0;
   }
-}
-
-.sidebar-brand-mark {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  color: $primary;
-  background-color: $white;
-  border-radius: $border-radius;
-  box-shadow: $elevation-2;
-
-  .material-symbols-outlined { font-size: 1.375rem; }
 }
 
 .sidebar-brand-name {
@@ -241,12 +232,27 @@ $topbar-height: 4rem;
   border-radius: 50%;
 }
 
-.user-menu-name {
+.user-menu-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+  text-align: start;
+}
+
+.user-menu-name,
+.user-menu-org {
   min-width: 0;
   overflow: hidden;
-  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.user-menu-name { font-weight: 500; }
+
+.user-menu-org {
+  font-size: .75rem;
+  color: $gray-600;
 }
 
 .app-content {

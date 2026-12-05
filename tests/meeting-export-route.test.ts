@@ -61,6 +61,18 @@ test("a viewer downloads the docx with the RFC 5987 file name, no-store", async 
   expect(docText(buf)).toContain("หัวข้อส่งออก");
 });
 
+test("the exported docx keeps the ESM logo image and its relationship in the header, and the name ESM", async () => {
+  const res = await get(meetingId, pm);
+  const zip = new PizZip(Buffer.from(await res.arrayBuffer()));
+  const header = zip.file("word/header1.xml")!.asText();
+  const rid = /<a:blip [^>]*r:embed="([^"]+)"/.exec(header)?.[1];
+  expect(rid).toBeTruthy();
+  expect(zip.file("word/_rels/header1.xml.rels")!.asText()).toMatch(new RegExp(`Id="${rid}"[^>]*Target="media/[^"]+\\.png"`));
+  expect(Object.keys(zip.files).some((f) => /^word\/media\/.+\.png$/.test(f))).toBe(true);
+  expect([...header.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join("")).toContain("ESM");
+  expect(docText(zip.generate({ type: "nodebuffer" }))).toContain("ประเภทการประชุมภายใน");
+});
+
 test("approved: the frozen copy", async () => {
   const a = await approveMeeting(pm, meetingId);
   if (!a.ok) throw new Error(a.error);

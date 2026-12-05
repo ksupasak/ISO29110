@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/auth/current-user";
 import { can, getActor } from "@/lib/authz";
 import { getProjectByCode } from "@/features/projects/service";
 import { listMembers } from "@/features/members/service";
+import { withOrganization } from "@/lib/labels";
 import { getComponent, listRequirements } from "@/features/trace/service";
 import { listPlan } from "@/features/plan/service";
 import { deleteComponentAction, setComponentLinksAction } from "@/features/trace/actions";
@@ -45,7 +46,7 @@ export default async function ComponentDetailPage({ params }: PageProps<"/projec
             <>
               <ComponentDialog
                 projectId={project.id}
-                members={members.map((m) => ({ id: m.userId, label: m.fullName }))}
+                members={members.map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }))}
                 component={{
                   id: comp.id,
                   code: comp.code,

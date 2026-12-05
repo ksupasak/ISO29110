@@ -6,7 +6,7 @@ import { addMemberAction, removeMemberAction, updateMemberAction } from "@/featu
 import { FormDialog } from "@/components/form-dialog";
 import { FloatingField, FloatingSelect } from "@/components/form-fields";
 import { IconButton } from "@/components/icon-button";
-import { ROLE_LABEL, ROLE_ORDER } from "@/lib/labels";
+import { ROLE_LABEL, ROLE_ORDER, withOrganization } from "@/lib/labels";
 
 export type TeamMember = {
   id: string;
@@ -68,7 +68,7 @@ export function AddMemberDialog({
   users,
 }: {
   projectId: string;
-  users: { id: string; fullName: string; position: string | null }[];
+  users: { id: string; fullName: string; position: string | null; organizationName: string | null }[];
 }) {
   return (
     <FormDialog title="เพิ่มสมาชิกทีม" trigger="เพิ่มสมาชิก" action={addMemberAction} triggerIcon="person_add">
@@ -78,7 +78,7 @@ export function AddMemberDialog({
           <FloatingSelect key={v.userId ?? ""} id="userId" label="ผู้ใช้" required defaultValue={v.userId ?? ""}>
             <option value="" disabled>เลือกผู้ใช้</option>
             {users.map((u) => (
-              <option key={u.id} value={u.id}>{u.fullName}{u.position ? ` (${u.position})` : ""}</option>
+              <option key={u.id} value={u.id}>{withOrganization(u.fullName, u.organizationName)}{u.position ? ` (${u.position})` : ""}</option>
             ))}
           </FloatingSelect>
           <RoleFields

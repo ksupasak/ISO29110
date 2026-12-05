@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth/current-user";
 import { can, getActor } from "@/lib/authz";
 import { getProjectByCode } from "@/features/projects/service";
 import { listMembers } from "@/features/members/service";
+import { withOrganization } from "@/lib/labels";
 import { listComponents } from "@/features/trace/service";
 import { deleteComponentAction } from "@/features/trace/actions";
 import { AppCard } from "@/components/app-card";
@@ -19,7 +20,7 @@ export default async function ComponentsPage({ params }: PageProps<"/projects/[c
 
   const manage = can(await getActor(user, project.id), "trace.manage");
   const [components, members] = await Promise.all([listComponents(user, project.id), listMembers(user, project.id)]);
-  const memberOptions = members.map((m) => ({ id: m.userId, label: m.fullName }));
+  const memberOptions = members.map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }));
   const base = `/projects/${project.code}`;
 
   return (

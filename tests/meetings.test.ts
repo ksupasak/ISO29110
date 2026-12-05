@@ -44,6 +44,7 @@ import {
   removeAttendee,
   removeItem,
   revertMeeting,
+  setSigners,
   updateAttendee,
   updateItem,
   updateMeeting,
@@ -51,6 +52,8 @@ import {
 
 const denied = { ok: false, error: "ไม่มีสิทธิ์ดำเนินการ" };
 const locked = { ok: false, error: "การประชุมที่อนุมัติแล้วแก้ไม่ได้" };
+/** Users who cannot view the project are answered as for a meeting that does not exist (visibility comes first). */
+const notFound = { ok: false, error: "ไม่พบการประชุม" };
 const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
 let n = 0;
@@ -152,23 +155,25 @@ describe("permissions", () => {
     for (const u of [tl, dev, viewer, outsider, pmB]) expect(await createMeeting(u, pid, input)).toEqual(denied);
   });
 
-  test("every mutation needs meeting.manage", async () => {
+  test("every mutation needs meeting.manage; non-viewers of the project are told the meeting does not exist", async () => {
     const m = await meeting();
     const att = must(await addAttendee(pm, m.id, { fullName: "คนนอก" }));
     const it = await issue(m);
     const t = await task();
     const header = { topic: "x", meetingDate: d("2026-12-01") };
     for (const u of [tl, dev, viewer, outsider, pmB]) {
-      expect(await updateMeeting(u, m.id, header)).toEqual(denied);
-      expect(await addAttendee(u, m.id, { fullName: "x" })).toEqual(denied);
-      expect(await updateAttendee(u, att.id, { fullName: "x" })).toEqual(denied);
-      expect(await removeAttendee(u, att.id)).toEqual(denied);
-      expect(await addItem(u, m.id, { kind: "AGREEMENT", text: "x" })).toEqual(denied);
-      expect(await updateItem(u, it.id, { text: "x" })).toEqual(denied);
-      expect(await removeItem(u, it.id)).toEqual(denied);
-      expect(await linkIssueToTask(u, it.id, t.id)).toEqual(denied);
-      expect(await createTaskFromIssue(u, it.id, { title: "x" })).toEqual(denied);
-      expect(await deleteMeeting(u, m.id)).toEqual(denied);
+      const member = u !== outsider && u !== pmB;
+      const no = (msg: string) => (member ? denied : { ok: false, error: msg });
+      expect(await updateMeeting(u, m.id, header)).toEqual(no(notFound.error));
+      expect(await addAttendee(u, m.id, { fullName: "x" })).toEqual(no(notFound.error));
+      expect(await updateAttendee(u, att.id, { fullName: "x" })).toEqual(no("ไม่พบผู้เข้าร่วม"));
+      expect(await removeAttendee(u, att.id)).toEqual(no("ไม่พบผู้เข้าร่วม"));
+      expect(await addItem(u, m.id, { kind: "AGREEMENT", text: "x" })).toEqual(no(notFound.error));
+      expect(await updateItem(u, it.id, { text: "x" })).toEqual(no("ไม่พบรายการ"));
+      expect(await removeItem(u, it.id)).toEqual(no("ไม่พบรายการ"));
+      expect(await linkIssueToTask(u, it.id, t.id)).toEqual(no("ไม่พบรายการ"));
+      expect(await createTaskFromIssue(u, it.id, { title: "x" })).toEqual(no("ไม่พบรายการ"));
+      expect(await deleteMeeting(u, m.id)).toEqual(no(notFound.error));
     }
     expect(await prisma.meetingItem.count()).toBe(1);
     expect(await prisma.meetingAttendee.count()).toBe(1);
@@ -755,11 +760,75 @@ describe("reads", () => {
     const b = await meeting();
     await issue(b, { text: "จาก b", taskId: t.id });
     await issue(a, { text: "จาก a", taskId: t.id });
-    expect(await listIssuesForTask(t.id)).toEqual([
+    expect(await listIssuesForTask(viewer, t.id)).toEqual([
       { meetingCode: a.code, text: "จาก a" },
       { meetingCode: b.code, text: "จาก b" },
     ]);
-    expect(await listIssuesForTask((await task()).id)).toEqual([]);
+    expect(await listIssuesForTask(viewer, (await task()).id)).toEqual([]);
+    expect(await listIssuesForTask(outsider, t.id)).toEqual([]);
+  });
+});
+
+describe("signers", () => {
+  const SAME = { ok: false, error: "ผู้ลงนามทั้งสองต้องเป็นคนละคน" };
+  const NOT_PRESENT = { ok: false, error: "ผู้ลงนามต้องเป็นผู้เข้าร่วมที่มาประชุม" };
+
+  async function withAttendees() {
+    const m = await meeting();
+    const a = must(await addAttendee(pm, m.id, { userId: analyst.id }));
+    const b = must(await addAttendee(pm, m.id, { fullName: "ลูกค้า ก", position: "ผู้แทนลูกค้า", organization: "บริษัท ลูกค้า" }));
+    const absent = must(await addAttendee(pm, m.id, { fullName: "ไม่มา", present: false }));
+    return { m, a, b, absent };
+  }
+
+  test("PM and AN set both, one or none; getMeeting returns them", async () => {
+    const { m, a, b } = await withAttendees();
+    expect(await setSigners(analyst, m.id, { signer1Id: b.id, signer2Id: a.id })).toEqual({ ok: true, data: null });
+    const got = await getMeeting(viewer, pid, m.code);
+    expect(got?.signer1).toEqual({ id: b.id, fullName: "ลูกค้า ก", position: "ผู้แทนลูกค้า", organization: "บริษัท ลูกค้า", projectRole: null });
+    expect(got?.signer2).toEqual({
+      id: a.id,
+      fullName: analyst.fullName,
+      position: "นักวิเคราะห์ระบบ",
+      organization: null,
+      projectRole: "นักวิเคราะห์",
+    });
+    must(await setSigners(pm, m.id, { signer1Id: null, signer2Id: a.id }));
+    expect((await getMeeting(pm, pid, m.code))?.signer1).toBeNull();
+    must(await setSigners(pm, m.id, { signer1Id: null, signer2Id: null }));
+    expect((await getMeeting(pm, pid, m.code))?.signer2).toBeNull();
+  });
+
+  test("must be present attendees of this meeting, different people; meeting.manage; draft only", async () => {
+    const { m, a, b, absent } = await withAttendees();
+    const other = await meeting();
+    const foreign = must(await addAttendee(pm, other.id, { fullName: "อื่น" }));
+    expect(await setSigners(pm, m.id, { signer1Id: absent.id, signer2Id: null })).toEqual(NOT_PRESENT);
+    expect(await setSigners(pm, m.id, { signer1Id: null, signer2Id: foreign.id })).toEqual(NOT_PRESENT);
+    expect(await setSigners(pm, m.id, { signer1Id: "nope", signer2Id: null })).toEqual(NOT_PRESENT);
+    expect(await setSigners(pm, m.id, { signer1Id: a.id, signer2Id: a.id })).toEqual(SAME);
+    for (const u of [tl, dev, viewer, outsider, pmB]) {
+      expect(await setSigners(u, m.id, { signer1Id: a.id, signer2Id: b.id })).toEqual(
+        u === outsider || u === pmB ? { ok: false, error: "ไม่พบการประชุม" } : denied,
+      );
+    }
+    expect(await setSigners(pm, "nope", { signer1Id: null, signer2Id: null })).toEqual({ ok: false, error: "ไม่พบการประชุม" });
+    await approve(m);
+    expect(await setSigners(pm, m.id, { signer1Id: a.id, signer2Id: b.id })).toEqual(locked);
+    const stored = await prisma.meeting.findUniqueOrThrow({ where: { id: m.id } });
+    expect([stored.signer1Id, stored.signer2Id]).toEqual([null, null]);
+  });
+
+  test("removing a signer attendee, or marking them absent, clears the slot", async () => {
+    const { m, a, b } = await withAttendees();
+    must(await setSigners(pm, m.id, { signer1Id: a.id, signer2Id: b.id }));
+    must(await updateAttendee(pm, b.id, { fullName: "ลูกค้า ก", present: false }));
+    let stored = await prisma.meeting.findUniqueOrThrow({ where: { id: m.id } });
+    expect([stored.signer1Id, stored.signer2Id]).toEqual([a.id, null]);
+    must(await updateAttendee(pm, a.id, { userId: analyst.id, present: true }));
+    must(await removeAttendee(pm, a.id));
+    stored = await prisma.meeting.findUniqueOrThrow({ where: { id: m.id } });
+    expect([stored.signer1Id, stored.signer2Id]).toEqual([null, null]);
   });
 });
 
@@ -808,9 +877,11 @@ describe("approve, revert, export", () => {
 
   test("only PM and ADMIN approve and revert", async () => {
     const m = await meeting();
-    for (const u of [analyst, tl, dev, viewer, outsider, pmB]) expect(await approveMeeting(u, m.id)).toEqual(denied);
+    for (const u of [analyst, tl, dev, viewer]) expect(await approveMeeting(u, m.id)).toEqual(denied);
+    for (const u of [outsider, pmB]) expect(await approveMeeting(u, m.id)).toEqual(notFound);
     expect((await approveMeeting(pm, m.id)).ok).toBe(true);
-    for (const u of [analyst, tl, dev, viewer, outsider, pmB]) expect(await revertMeeting(u, m.id)).toEqual(denied);
+    for (const u of [analyst, tl, dev, viewer]) expect(await revertMeeting(u, m.id)).toEqual(denied);
+    for (const u of [outsider, pmB]) expect(await revertMeeting(u, m.id)).toEqual(notFound);
     expect((await revertMeeting(admin, m.id)).ok).toBe(true);
     expect((await approveMeeting(admin, m.id)).ok).toBe(true);
     expect((await approveMeeting(pm, "nope")).ok).toBe(false);
@@ -909,10 +980,27 @@ describe("approve, revert, export", () => {
     must(await updateMeeting(pm, m.id, { topic: "หัวข้อใหม่", meetingDate: d("2026-12-01") }));
     text = docText(must(await exportMeeting(viewer, m.id)).data);
     expect(text).toContain("หัวข้อใหม่");
-    expect(await exportMeeting(outsider, m.id)).toEqual(denied);
-    expect(await exportMeeting(pmB, m.id)).toEqual(denied);
+    expect(await exportMeeting(outsider, m.id)).toEqual(notFound);
+    expect(await exportMeeting(pmB, m.id)).toEqual(notFound);
     expect((await exportMeeting(pm, "nope")).ok).toBe(false);
     expect(await countStoredFiles(pid)).toBe(0);
+  });
+
+  test("export carries the meeting type and the chosen signers; the approved copy keeps them", async () => {
+    const { m } = await fullMeeting();
+    must(await updateMeeting(pm, m.id, { type: "EXTERNAL" }));
+    const cust = must(await addAttendee(pm, m.id, { fullName: "ลูกค้า ก", position: "ผู้อำนวยการ", organization: "บริษัท ลูกค้า" }));
+    const an = (await prisma.meetingAttendee.findFirstOrThrow({ where: { meetingId: m.id, userId: analyst.id } })).id;
+    must(await setSigners(pm, m.id, { signer1Id: cust.id, signer2Id: an }));
+    let text = docText(must(await exportMeeting(viewer, m.id)).data);
+    expect(text).toContain("ประเภทการประชุมภายนอก");
+    expect(text).toContain("( ลูกค้า ก )");
+    expect(text).toContain("ตำแหน่ง : ผู้อำนวยการ — บริษัท ลูกค้า");
+    expect(text).toContain(`( ${analyst.fullName} )`);
+    expect(text).toContain("ลงชื่อนักวิเคราะห์");
+    must(await approveMeeting(pm, m.id));
+    text = docText(must(await exportMeeting(viewer, m.id)).data);
+    expect(text).toContain("( ลูกค้า ก )");
   });
 
   test("export of an Approved meeting is the stored file byte for byte, also after the template and a linked task change", async () => {

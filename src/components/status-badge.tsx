@@ -1,6 +1,8 @@
-import type { MeetingStatus, OpenIssueStatus, ProjectRole, ProjectStatus, RequirementStatus, TaskStatus, UnitTestStatus } from "@prisma/client";
+import type { MeetingStatus, MeetingType, OpenIssueStatus, ProjectRole, ProjectStatus, RequirementStatus, TaskStatus, UnitTestStatus } from "@prisma/client";
 import {
   MEETING_STATUS_LABEL,
+  MEETING_TYPE_LABEL,
+  MEETING_TYPE_SHORT_LABEL,
   OPEN_ISSUE_STATUS_LABEL,
   REQUIREMENT_STATUS_LABEL,
   ROLE_LABEL,
@@ -9,6 +11,7 @@ import {
   UNIT_TEST_LABEL,
   docStatusVariant,
   meetingStatusVariant,
+  meetingTypeVariant,
   openIssueStatusVariant,
   projectStatusVariant,
   requirementStatusVariant,
@@ -54,6 +57,16 @@ export function UnitTestBadge({ status }: { status: UnitTestStatus }) {
 
 export function MeetingStatusBadge({ status }: { status: MeetingStatus }) {
   return <StatusChip variant={meetingStatusVariant(status)}>{MEETING_STATUS_LABEL[status]}</StatusChip>;
+}
+
+/** Meeting type chip; a private meeting carries a lock. The full label is the tooltip. */
+export function MeetingTypeBadge({ type }: { type: MeetingType }) {
+  return (
+    <span className={`badge-status badge-status-${meetingTypeVariant(type)}`} title={MEETING_TYPE_LABEL[type]}>
+      {type === "PRIVATE" && <span className="material-symbols-outlined" aria-hidden="true">lock</span>}
+      {MEETING_TYPE_SHORT_LABEL[type]}
+    </span>
+  );
 }
 
 export function OpenIssueStatusBadge({ status }: { status: OpenIssueStatus }) {

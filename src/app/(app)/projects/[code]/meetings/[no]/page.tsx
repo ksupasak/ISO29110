@@ -4,11 +4,12 @@ import type { MeetingItemKind } from "@prisma/client";
 import { requireUser } from "@/lib/auth/current-user";
 import { can, getActor } from "@/lib/authz";
 import { formatThaiDate } from "@/lib/dates";
-import { ROLE_LABEL } from "@/lib/labels";
+import { ROLE_LABEL, withOrganization } from "@/lib/labels";
 import { getProjectByCode } from "@/features/projects/service";
 import { listMembers } from "@/features/members/service";
 import { listPlan } from "@/features/plan/service";
-import { getMeeting, listMeetings, type MeetingItemView } from "@/features/meetings/service";
+import { getMeeting, listMeetings, type MeetingItemView, type MeetingSignerView } from "@/features/meetings/service";
+import { HIDDEN_MEETING } from "@/features/meetings/visibility";
 import {
   approveMeetingAction,
   deleteMeetingAction,
@@ -19,7 +20,7 @@ import {
 import { AppCard } from "@/components/app-card";
 import { DeleteButton } from "@/components/delete-button";
 import { Icon } from "@/components/icon";
-import { MeetingStatusBadge, OpenIssueStatusBadge, StatusChip } from "@/components/status-badge";
+import { MeetingStatusBadge, MeetingTypeBadge, OpenIssueStatusBadge, StatusChip } from "@/components/status-badge";
 import {
   AttendeeDialog,
   CreateTaskFromIssueDialog,
@@ -28,6 +29,7 @@ import {
   MeetingAttachmentDialog,
   MeetingFieldsDialog,
   MeetingStatusButton,
+  SignersDialog,
   type MemberOption,
 } from "../meeting-dialogs";
 import { MEETING_ATTACHMENT_KIND_LABEL, isoDate, itemFormValue, meetingHeaderValue, ownerOptionsFor, timeRange } from "../form-values";
@@ -44,6 +46,20 @@ function Facts({ facts }: { facts: [string, React.ReactNode][] }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** `ชื่อ — ตำแหน่ง` (position left out when there is none). */
+const signerLabel = (a: { fullName: string; position: string | null }) => (a.position ? `${a.fullName} — ${a.position}` : a.fullName);
+
+function SignerFact({ signer }: { signer: MeetingSignerView | null }) {
+  if (!signer) return <span className="text-body-secondary">ยังไม่เลือก</span>;
+  const detail = [signer.projectRole, signer.position, signer.organization].filter(Boolean).join(" · ");
+  return (
+    <>
+      {signer.fullName}
+      {detail && <div className="small text-body-secondary">{detail}</div>}
+    </>
   );
 }
 
@@ -72,10 +88,11 @@ export default async function MeetingDetailPage({ params }: PageProps<"/projects
     userId: m.userId,
     fullName: m.fullName,
     position: m.position ?? "",
+    organization: m.organizationName ?? "",
     roleLabel: ROLE_LABEL[m.primaryRole],
   }));
-  const ownerOptions = members.map((m) => ({ id: m.userId, label: m.fullName }));
-  const assigneeOptions = members.filter((m) => m.roles.some((r) => r !== "VIEWER")).map((m) => ({ id: m.userId, label: m.fullName }));
+  const ownerOptions = members.map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }));
+  const assigneeOptions = members.filter((m) => m.roles.some((r) => r !== "VIEWER")).map((m) => ({ id: m.userId, label: withOrganization(m.fullName, m.organizationName) }));
   const taskOptions = plan.tasks.map((t) => ({ id: t.id, label: `${t.code} ${t.title}` }));
   const people = members.map((m) => `${m.fullName} (${m.position ?? ROLE_LABEL[m.primaryRole]})`);
   const previousOptions = meetings.filter((m) => m.id !== meeting.id).map((m) => ({ id: m.id, label: `${m.code} ${m.topic}` }));
@@ -161,6 +178,7 @@ export default async function MeetingDetailPage({ params }: PageProps<"/projects
             ["โครงการ", `${project.code} ${project.name}`],
             ["เลขที่", meeting.code],
             ["หัวข้อการประชุม", meeting.topic],
+            ["ประเภทการประชุม", <MeetingTypeBadge key="t" type={meeting.type} />],
             ["วันที่ / เวลา", when],
             ["สถานที่", meeting.place ?? "-"],
             ["ผู้บันทึก", meeting.recorder ?? "-"],
@@ -255,6 +273,8 @@ export default async function MeetingDetailPage({ params }: PageProps<"/projects
                   <Link href={`${base}/meetings/${meeting.previous.code}`} className="fw-medium me-2">{meeting.previous.code}</Link>
                   วันที่ {formatThaiDate(meeting.previous.meetingDate)}
                 </span>
+              ) : meeting.previousHidden ? (
+                <span key="p" className="text-body-secondary">{HIDDEN_MEETING}</span>
               ) : (
                 "ไม่มี"
               ),
@@ -301,7 +321,12 @@ export default async function MeetingDetailPage({ params }: PageProps<"/projects
                     <span className="text-pre-wrap">{i.text}</span>
                     {i.carriedFrom && (
                       <div className="small text-body-secondary">
-                        ยกมาจาก <Link href={`${base}/meetings/${i.carriedFrom.meetingCode}`}>{i.carriedFrom.meetingCode}</Link>
+                        ยกมาจาก{" "}
+                        {i.carriedFrom.meetingCode ? (
+                          <Link href={`${base}/meetings/${i.carriedFrom.meetingCode}`}>{i.carriedFrom.meetingCode}</Link>
+                        ) : (
+                          HIDDEN_MEETING
+                        )}
                       </div>
                     )}
                   </td>
@@ -346,6 +371,28 @@ export default async function MeetingDetailPage({ params }: PageProps<"/projects
             ["หัวข้อ", meeting.nextTopic ?? "-"],
             ["วันที่ / เวลา", meeting.nextDate || meeting.nextStartTime ? `${formatThaiDate(meeting.nextDate) || "-"} ${timeRange(meeting.nextStartTime, meeting.nextEndTime)}`.replace(/ -$/, "") : "-"],
             ["สถานที่", meeting.nextPlace ?? "-"],
+          ]}
+        />
+      </AppCard>
+
+      <AppCard
+        title="ผู้ลงนาม"
+        icon="signature"
+        actions={
+          editable && (
+            <SignersDialog
+              meetingId={meeting.id}
+              signer1Id={meeting.signer1?.id ?? ""}
+              signer2Id={meeting.signer2?.id ?? ""}
+              options={meeting.attendees.filter((a) => a.present).map((a) => ({ id: a.id, label: signerLabel(a) }))}
+            />
+          )
+        }
+      >
+        <Facts
+          facts={[
+            ["ผู้ลงนามคนที่ 1", <SignerFact key="s1" signer={meeting.signer1} />],
+            ["ผู้ลงนามคนที่ 2", <SignerFact key="s2" signer={meeting.signer2} />],
           ]}
         />
       </AppCard>

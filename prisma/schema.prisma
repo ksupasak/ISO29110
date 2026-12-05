@@ -41,6 +41,8 @@ model User {
   position           String?
   systemRole         SystemRole        @default(USER)
   active             Boolean           @default(true)
+  organizationId     String?
+  organization       Organization?     @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
   memberships        ProjectMember[]
@@ -49,9 +51,27 @@ model User {
   versions           DocumentVersion[]
   tasks              Task[]
   components         Component[]
-  approvedMeetings   Meeting[]
+  approvedMeetings   Meeting[]         @relation("MeetingApprovedBy")
+  createdMeetings    Meeting[]         @relation("MeetingCreatedBy")
   meetingAttendances MeetingAttendee[]
   meetingItems       MeetingItem[]
+
+  @@index([organizationId])
+}
+
+enum OrgKind {
+  COMPANY
+  CUSTOMER
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  kind      OrgKind  @default(COMPANY)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  users     User[]
 }
 
 model Session {
@@ -368,6 +388,13 @@ model RequirementComponent {
   @@index([projectId])
 }
 
+/// PRIVATE: only ADMIN, the project's PMs, the creator and the meeting's attendees see it.
+enum MeetingType {
+  INTERNAL
+  EXTERNAL
+  PRIVATE
+}
+
 enum MeetingStatus {
   DRAFT
   APPROVED
@@ -409,9 +436,18 @@ model Meeting {
   nextEndTime    String?
   nextPlace      String?
   status         MeetingStatus     @default(DRAFT)
+  type           MeetingType       @default(INTERNAL)
+  /// Null for meetings created before types existed.
+  createdById    String?
+  createdBy      User?             @relation("MeetingCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  /// The two signers of the record, chosen from the present attendees.
+  signer1Id      String?
+  signer1        MeetingAttendee?  @relation("MeetingSigner1", fields: [signer1Id], references: [id], onDelete: SetNull)
+  signer2Id      String?
+  signer2        MeetingAttendee?  @relation("MeetingSigner2", fields: [signer2Id], references: [id], onDelete: SetNull)
   approvedAt     DateTime?
   approvedById   String?
-  approvedBy     User?             @relation(fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedBy     User?             @relation("MeetingApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
   approvedFileId String?           @unique
   approvedFile   Attachment?       @relation(fields: [approvedFileId], references: [id], onDelete: SetNull)
   createdAt      DateTime          @default(now())
@@ -421,24 +457,29 @@ model Meeting {
 
   @@unique([projectId, code])
   @@index([previousId])
+  @@index([createdById])
+  @@index([signer1Id])
+  @@index([signer2Id])
 }
 
 model MeetingAttendee {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   meetingId    String
-  meeting      Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  meeting      Meeting   @relation(fields: [meetingId], references: [id], onDelete: Cascade)
   projectId    String
-  project      Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project      Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   order        Int
   userId       String?
-  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user         User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
   fullName     String
   position     String?
   organization String?
   projectRole  String?
-  present      Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  present      Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  signer1Of    Meeting[] @relation("MeetingSigner1")
+  signer2Of    Meeting[] @relation("MeetingSigner2")
 
   @@index([meetingId])
   @@index([projectId])
