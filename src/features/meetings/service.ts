@@ -896,6 +896,8 @@ async function docSource(db: Prisma.TransactionClient, meetingId: string, reader
       project: { select: { name: true, code: true } },
       previous: { select: { code: true, meetingDate: true, ...VISIBILITY_SELECT } },
       attendees: true,
+      signer1: { select: SIGNER_SELECT },
+      signer2: { select: SIGNER_SELECT },
       items: { include: { owner: { select: { fullName: true } }, task: { select: { code: true, status: true } } } },
     },
   });

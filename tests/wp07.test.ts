@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import PizZip from "pizzip";
 import { fillTemplate, tagTree } from "@/lib/docfill";
-import { GENERATED_WPS, checkTemplate, loadTemplate } from "@/features/docgen/registry";
+import { GENERATED_WPS, checkTemplate, fillGenerated, loadTemplate } from "@/features/docgen/registry";
 import { WP07, meetingDocData, type MeetingDocSource } from "@/features/meetings/wp07";
 
 const DEFAULTS = path.resolve("templates-default");
@@ -120,6 +120,73 @@ describe("shipped WP07 template", () => {
   });
 });
 
+describe("ESM logo, meeting type and signers in the template", () => {
+  const OLD = () => fs.readFileSync(path.resolve("tests/fixtures/WP07_meeting_record_before_signers.docx"));
+
+  test("the header carries the ESM logo as an embedded png with its relationship, and the name ESM", () => {
+    const zip = new PizZip(fillTemplate(shipped(), WP07.sample));
+    const header = zip.file("word/header1.xml")!.asText();
+    const rels = zip.file("word/_rels/header1.xml.rels")!.asText();
+    const rid = /<a:blip [^>]*r:embed="([^"]+)"/.exec(header)?.[1];
+    expect(rid).toBeTruthy();
+    const target = new RegExp(`Id="${rid}"[^>]*Target="([^"]+)"|Target="([^"]+)"[^>]*Id="${rid}"`).exec(rels);
+    const media = `word/${target?.[1] ?? target?.[2]}`;
+    expect(media).toMatch(/^word\/media\/.+\.png$/);
+    expect(zip.file(media)!.asNodeBuffer().equals(fs.readFileSync(path.resolve("public/brand/esm-logo.png")))).toBe(true);
+    expect(zip.file("[Content_Types].xml")!.asText()).toMatch(/Extension="png"/);
+    expect(textOf(header)).toContain("ESM");
+    expect(textOf(header)).not.toContain("[LOGO]");
+    expect(textOf(header)).not.toContain("Company Name");
+  });
+
+  test("the type row and both signer blocks are filled", () => {
+    const data = meetingDocData(
+      source({
+        type: "EXTERNAL",
+        signer1: { fullName: "ลูกค้า ก", position: "ผู้อำนวยการ", organization: "บริษัท ลูกค้า", projectRole: null },
+        signer2: { fullName: "สมชาย ใจดี", position: "หัวหน้าฝ่าย", organization: "ESM", projectRole: "ผู้จัดการโครงการ" },
+      }),
+    );
+    const text = textOf(parts(fillTemplate(shipped(), data))["word/document.xml"]);
+    expect(text).toContain("ประเภทการประชุมภายนอก");
+    expect(text).toContain("ลงชื่อผู้อำนวยการ");
+    expect(text).toContain("( ลูกค้า ก )");
+    expect(text).toContain("ตำแหน่ง : ผู้อำนวยการ — บริษัท ลูกค้า");
+    expect(text).toContain("ลงชื่อผู้จัดการโครงการ");
+    expect(text).toContain("( สมชาย ใจดี )");
+    expect(text).toContain("ตำแหน่ง : หัวหน้าฝ่าย — ESM");
+  });
+
+  test("no signer chosen gives today's signature block; blank form likewise with an empty type", () => {
+    for (const data of [meetingDocData(source()), WP07.blank]) {
+      const text = textOf(parts(fillTemplate(shipped(), data))["word/document.xml"]);
+      expect(text).toContain("ลงชื่อผู้แทนลูกค้า (Customer)");
+      expect(text).toContain("ลงชื่อผู้จัดการโครงการ (Project Manager)");
+      expect(text).toContain("( ...................................................... )");
+      expect(text).toContain("ตำแหน่ง : ผู้แทนผู้ใช้งานหลัก (Customer)");
+      expect(text).toContain("ตำแหน่ง : ผู้จัดการโครงการ (Project Manager)");
+      expect(text).not.toMatch(/[{}]|undefined/);
+    }
+    expect((WP07.blank as Record<string, unknown>).meetingType).toBe("");
+  });
+
+  test("an override made from the old template reports the missing type and signer tags by name", async () => {
+    const dir = path.join(overrideRoot, WP07_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, WP07_FILE), OLD());
+    const r = await checkTemplate("WP07");
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    const all = r.problems.join("\n");
+    for (const tag of ["meetingType", "signer1Title", "signer1Name", "signer1Position", "signer2Title", "signer2Name", "signer2Position"]) {
+      expect(all).toContain(`{${tag}}`);
+    }
+    await expect(Promise.resolve().then(async () => fillGenerated("WP07", await loadTemplate("WP07"), WP07.sample))).rejects.toMatchObject({
+      problems: expect.arrayContaining([expect.stringContaining("{meetingType}")]),
+    });
+  });
+});
+
 describe("checkTemplate / loadTemplate with an override", () => {
   test("a removed tag is reported by name", async () => {
     override((xml) => xml.replace("{purpose}", ""));
@@ -215,6 +282,9 @@ function source(over: Partial<MeetingDocSource> = {}): MeetingDocSource {
     attendees: [],
     items: [],
     project: { name: "ระบบ A", code: "INT-2569-001" },
+    type: "INTERNAL",
+    signer1: null,
+    signer2: null,
     ...over,
   };
 }
@@ -309,6 +379,47 @@ describe("meetingDocData", () => {
     );
     expect(JSON.stringify(data)).not.toContain("undefined");
     expect(data).toMatchObject({ place: "", recorder: "", organizer: "", purpose: "", nextTopic: "", nextDate: "", nextTime: "", nextPlace: "" });
+  });
+
+  test("meeting type in one word", () => {
+    expect(meetingDocData(source({ type: "INTERNAL" })).meetingType).toBe("ภายใน");
+    expect(meetingDocData(source({ type: "EXTERNAL" })).meetingType).toBe("ภายนอก");
+    expect(meetingDocData(source({ type: "PRIVATE" })).meetingType).toBe("ส่วนตัว");
+  });
+
+  const NO_SIGNERS = {
+    signer1Title: "ผู้แทนลูกค้า (Customer)",
+    signer1Name: "......................................................",
+    signer1Position: "ผู้แทนผู้ใช้งานหลัก (Customer)",
+    signer2Title: "ผู้จัดการโครงการ (Project Manager)",
+    signer2Name: "......................................................",
+    signer2Position: "ผู้จัดการโครงการ (Project Manager)",
+  };
+
+  test("signers: none chosen gives today's text", () => {
+    expect(meetingDocData(source())).toMatchObject(NO_SIGNERS);
+  });
+
+  test("signers: one chosen; title from role, else position, else ผู้ลงนาม; Latin titles get a space", () => {
+    const one = meetingDocData(
+      source({ signer2: { fullName: "สมชาย ใจดี", position: "หัวหน้าฝ่าย", organization: null, projectRole: "ผู้จัดการโครงการ" } }),
+    );
+    expect(one).toMatchObject({
+      signer1Title: NO_SIGNERS.signer1Title,
+      signer1Name: NO_SIGNERS.signer1Name,
+      signer1Position: NO_SIGNERS.signer1Position,
+      signer2Title: "ผู้จัดการโครงการ",
+      signer2Name: "สมชาย ใจดี",
+      signer2Position: "หัวหน้าฝ่าย",
+    });
+    const s = (over: object) =>
+      meetingDocData(source({ signer1: { fullName: "ก", position: null, organization: null, projectRole: null, ...over } }));
+    expect(s({ position: "ผู้อำนวยการ" }).signer1Title).toBe("ผู้อำนวยการ");
+    expect(s({}).signer1Title).toBe("ผู้ลงนาม");
+    expect(s({ position: "Project Sponsor" }).signer1Title).toBe(" Project Sponsor");
+    expect(s({ organization: "บริษัท ข" }).signer1Position).toBe("บริษัท ข");
+    expect(s({ position: "ผู้อำนวยการ", organization: "บริษัท ข" }).signer1Position).toBe("ผู้อำนวยการ — บริษัท ข");
+    expect(s({}).signer1Position).toBe("......................................................");
   });
 
   test("blank data: empty scalars, both boxes unticked, 3 empty rows per list", () => {

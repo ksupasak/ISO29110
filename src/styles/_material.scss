@@ -46,6 +46,14 @@ body {
   .card-title { color: $white; }
 }
 
+/** The ESM icon (public/brand/esm-icon.svg) where a header shows the product mark. */
+.brand-mark {
+  display: block;
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
 .card-header-icon {
   display: inline-flex;
   flex-shrink: 0;

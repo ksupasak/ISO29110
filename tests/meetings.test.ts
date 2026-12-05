@@ -986,6 +986,23 @@ describe("approve, revert, export", () => {
     expect(await countStoredFiles(pid)).toBe(0);
   });
 
+  test("export carries the meeting type and the chosen signers; the approved copy keeps them", async () => {
+    const { m } = await fullMeeting();
+    must(await updateMeeting(pm, m.id, { type: "EXTERNAL" }));
+    const cust = must(await addAttendee(pm, m.id, { fullName: "ลูกค้า ก", position: "ผู้อำนวยการ", organization: "บริษัท ลูกค้า" }));
+    const an = (await prisma.meetingAttendee.findFirstOrThrow({ where: { meetingId: m.id, userId: analyst.id } })).id;
+    must(await setSigners(pm, m.id, { signer1Id: cust.id, signer2Id: an }));
+    let text = docText(must(await exportMeeting(viewer, m.id)).data);
+    expect(text).toContain("ประเภทการประชุมภายนอก");
+    expect(text).toContain("( ลูกค้า ก )");
+    expect(text).toContain("ตำแหน่ง : ผู้อำนวยการ — บริษัท ลูกค้า");
+    expect(text).toContain(`( ${analyst.fullName} )`);
+    expect(text).toContain("ลงชื่อนักวิเคราะห์");
+    must(await approveMeeting(pm, m.id));
+    text = docText(must(await exportMeeting(viewer, m.id)).data);
+    expect(text).toContain("( ลูกค้า ก )");
+  });
+
   test("export of an Approved meeting is the stored file byte for byte, also after the template and a linked task change", async () => {
     const { m, t } = await fullMeeting();
     const approved = must(await approveMeeting(pm, m.id));
