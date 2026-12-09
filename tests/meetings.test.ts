@@ -1155,3 +1155,68 @@ describe("approve, revert, export", () => {
     expect(await countStoredFiles(pid)).toBe(files);
   });
 });
+
+describe("attendee organization follows the linked user", () => {
+  const org = (name: string) => prisma.organization.create({ data: { name, kind: "COMPANY" } });
+  const setOrg = (user: User, organizationId: string | null) => prisma.user.update({ where: { id: user.id }, data: { organizationId } });
+  const shown = async (code: string) => (await getMeeting(pm, pid, code))!.attendees.map((a) => [a.fullName, a.organization]);
+
+  test("a Draft meeting shows the user's current organization, over typed text, and follows a change", async () => {
+    const [esm, other] = [await org("ESM"), await org("บริษัท ข")];
+    const m = await meeting();
+    // Added before the user had an organization, with typed text.
+    must(await addAttendee(pm, m.id, { userId: analyst.id, organization: "พิมพ์เอง" }));
+    expect(await shown(m.code)).toEqual([[analyst.fullName, "พิมพ์เอง"]]);
+    await setOrg(analyst, esm.id);
+    expect(await shown(m.code)).toEqual([[analyst.fullName, "ESM"]]);
+    expect(docText(must(await exportMeeting(pm, m.id)).data)).toContain("ESM");
+    expect(docText(must(await exportMeeting(pm, m.id)).data)).not.toContain("พิมพ์เอง");
+    await setOrg(analyst, other.id);
+    expect(await shown(m.code)).toEqual([[analyst.fullName, "บริษัท ข"]]);
+    // No organization on the user: the typed text is used again.
+    await setOrg(analyst, null);
+    expect(await shown(m.code)).toEqual([[analyst.fullName, "พิมพ์เอง"]]);
+  });
+
+  test("a signer is shown and printed with the user's organization", async () => {
+    await setOrg(analyst, (await org("ESM")).id);
+    const m = await meeting();
+    const a = must(await addAttendee(pm, m.id, { userId: analyst.id, organization: "เก่า" }));
+    must(await setSigners(pm, m.id, { signer1Id: a.id, signer2Id: null }));
+    expect((await getMeeting(pm, pid, m.code))?.signer1?.organization).toBe("ESM");
+    expect(docText(must(await exportMeeting(pm, m.id)).data)).toContain("นักวิเคราะห์ระบบ — ESM");
+  });
+
+  test("attendees are listed by organization, entry order within one, none last — on screen and in the document", async () => {
+    await setOrg(dev, (await org("ESM")).id);
+    await setOrg(analyst, (await prisma.organization.findUniqueOrThrow({ where: { name: "ESM" } })).id);
+    const m = await meeting();
+    must(await addAttendee(pm, m.id, { fullName: "ไม่มีหน่วยงาน" }));
+    must(await addAttendee(pm, m.id, { fullName: "ลูกค้า ก", organization: "กรม ก" }));
+    must(await addAttendee(pm, m.id, { userId: dev.id }));
+    must(await addAttendee(pm, m.id, { fullName: "ลูกค้า ข", organization: "กรม ก" }));
+    must(await addAttendee(pm, m.id, { userId: analyst.id }));
+    // Thai collation puts Thai names before Latin ones: กรม ก, then ESM.
+    const expected = ["ลูกค้า ก", "ลูกค้า ข", dev.fullName, analyst.fullName, "ไม่มีหน่วยงาน"];
+    expect((await shown(m.code)).map(([name]) => name)).toEqual(expected);
+    const text = docText(must(await exportMeeting(pm, m.id)).data);
+    const at = expected.map((name) => text.indexOf(name));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  test("approval freezes the names: a later change to the user's organization does not reach the approved record", async () => {
+    const [esm, other] = [await org("ESM"), await org("บริษัท ข")];
+    await setOrg(analyst, esm.id);
+    const m = await meeting();
+    const a = must(await addAttendee(pm, m.id, { userId: analyst.id, organization: "พิมพ์เอง" }));
+    must(await approveMeeting(pm, m.id));
+    expect((await prisma.meetingAttendee.findUniqueOrThrow({ where: { id: a.id } })).organization).toBe("ESM");
+    await setOrg(analyst, other.id);
+    expect(await shown(m.code)).toEqual([[analyst.fullName, "ESM"]]);
+    expect(docText(must(await exportMeeting(pm, m.id)).data)).toContain("ESM");
+    // Back to Draft, the record follows the user again.
+    must(await revertMeeting(pm, m.id));
+    expect(await shown(m.code)).toEqual([[analyst.fullName, "บริษัท ข"]]);
+  });
+});

@@ -24,7 +24,7 @@ import { parseInput } from "@/lib/validation";
 import { TemplateError } from "@/lib/docfill";
 import { fillGenerated, loadTemplate, templateErrorText } from "@/features/docgen/registry";
 import { effectiveIssueStatus } from "./issue-status";
-import { meetingDocData, type MeetingDocSource } from "./wp07";
+import { meetingDocData, sortAttendees, type MeetingDocSource } from "./wp07";
 import { CODE_AND_VISIBILITY, VISIBILITY_SELECT, canSeeMeeting, meetingCodesFor, visibleMeetingWhere } from "./visibility";
 
 /** `Attachment.entityType` of files attached to a meeting (signed copies, the approved docx). */
@@ -850,7 +850,23 @@ export async function listMeetings(user: User, projectId: string, filter: { type
 
 const KIND_ORDER: Record<MeetingItemKind, number> = { ACCOMPLISHED: 0, ISSUE: 1, OPEN_ISSUE: 2, AGREEMENT: 3 };
 
-const SIGNER_SELECT = { id: true, fullName: true, position: true, organization: true, projectRole: true } as const;
+/** The organization of the user an attendee row is linked to. */
+const LINKED_ORGANIZATION = { user: { select: { organization: { select: { name: true } } } } } as const;
+
+const SIGNER_SELECT = { id: true, fullName: true, position: true, organization: true, projectRole: true, ...LINKED_ORGANIZATION } as const;
+
+type WithLinkedOrganization = { organization: string | null; user: { organization: { name: string } | null } | null };
+
+/**
+ * The organization an attendee is shown and printed with. While the meeting is Draft, the organization of the linked
+ * user wins over the text stored on the row, so a change to the user's organization reaches the record. Approval
+ * writes that name onto the row (`approveMeeting`), and an approved record shows only what is stored.
+ */
+function withShownOrganization<T extends WithLinkedOrganization>(row: T, status: MeetingStatus): Omit<T, "user"> {
+  const { user, ...rest } = row;
+  const linked = status === "DRAFT" ? user?.organization?.name : undefined;
+  return { ...rest, organization: linked ?? row.organization };
+}
 
 export async function getMeeting(user: User, projectId: string, code: string): Promise<MeetingDetail | null> {
   const actor = await getActor(user, projectId);
@@ -860,7 +876,7 @@ export async function getMeeting(user: User, projectId: string, code: string): P
     include: {
       previous: { select: { id: true, code: true, meetingDate: true, ...VISIBILITY_SELECT } },
       approvedBy: { select: { fullName: true } },
-      attendees: { orderBy: { order: "asc" } },
+      attendees: { include: LINKED_ORGANIZATION },
       signer1: { select: SIGNER_SELECT },
       signer2: { select: SIGNER_SELECT },
       items: {
@@ -882,14 +898,16 @@ export async function getMeeting(user: User, projectId: string, code: string): P
       orderBy: { createdAt: "asc" },
     })
   ).filter((a) => a.id !== m.approvedFileId);
-  const { previous, approvedBy, attendees, items, ...header } = m;
+  const { previous, approvedBy, attendees, items, signer1, signer2, ...header } = m;
   return {
     ...header,
+    signer1: signer1 && withShownOrganization(signer1, m.status),
+    signer2: signer2 && withShownOrganization(signer2, m.status),
     previousId: previous && !previousSeen ? null : header.previousId,
     previous: previous && previousSeen ? { id: previous.id, code: previous.code, meetingDate: previous.meetingDate } : null,
     previousHidden: previous !== null && !previousSeen,
     approvedByName: approvedBy?.fullName ?? null,
-    attendees: attendees.map((a) => ({
+    attendees: sortAttendees(attendees.map((a) => withShownOrganization(a, m.status))).map((a) => ({
       id: a.id,
       order: a.order,
       userId: a.userId,
@@ -949,13 +967,15 @@ export async function listIssuesForTask(user: User, taskId: string): Promise<{ m
  * Everything the WP07 document needs, read through `db` (inside the approval transaction, or plain). The same for
  * every reader: a private previous meeting is named neutrally by `meetingDocData`, never by code.
  */
-async function docSource(db: Prisma.TransactionClient, meetingId: string): Promise<MeetingDocSource | null> {
+type StoredDocSource = Omit<MeetingDocSource, "attendees"> & { attendees: (MeetingDocSource["attendees"][number] & { id: string })[] };
+
+async function docSource(db: Prisma.TransactionClient, meetingId: string): Promise<StoredDocSource | null> {
   const m = await db.meeting.findUnique({
     where: { id: meetingId },
     include: {
       project: { select: { name: true, code: true } },
       previous: { select: { code: true, meetingDate: true, type: true } },
-      attendees: true,
+      attendees: { include: LINKED_ORGANIZATION },
       signer1: { select: SIGNER_SELECT },
       signer2: { select: SIGNER_SELECT },
       items: { include: { owner: { select: { fullName: true } }, task: { select: { code: true, status: true } } } },
@@ -964,6 +984,9 @@ async function docSource(db: Prisma.TransactionClient, meetingId: string): Promi
   if (!m) return null;
   return {
     ...m,
+    attendees: m.attendees.map((a) => withShownOrganization(a, m.status)),
+    signer1: m.signer1 && withShownOrganization(m.signer1, m.status),
+    signer2: m.signer2 && withShownOrganization(m.signer2, m.status),
     items: m.items.map((i) => ({ ...i, ownerName: i.ownerName ?? i.owner?.fullName ?? null })),
   };
 }
@@ -1009,6 +1032,10 @@ export async function approveMeeting(user: User, meetingId: string): Promise<Act
         } catch (e) {
           if (e instanceof TemplateError) throw new Refusal(templateErrorText(WP_CODE, e));
           throw e;
+        }
+        // The record is frozen with the organization names it was printed with.
+        for (const a of src.attendees) {
+          await tx.meetingAttendee.update({ where: { id: a.id }, data: { organization: a.organization } });
         }
         const fileName = docFileName(src);
         const saved = await saveFile(stored.projectId, fileName, data);

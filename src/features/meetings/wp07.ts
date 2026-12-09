@@ -121,9 +121,23 @@ function signerTags(no: 1 | 2, signer: MeetingDocSigner | null, other: MeetingDo
 
 const byOrder = <T extends { order: number }>(list: T[]) => [...list].sort((a, b) => a.order - b.order);
 
+/** Attendees grouped by organization (Thai collation, none last), in entry order within one organization. */
+export function sortAttendees<T extends { order: number; organization: string | null }>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const [x, y] = [a.organization?.trim() || null, b.organization?.trim() || null];
+    if (x !== y) {
+      if (x === null) return 1;
+      if (y === null) return -1;
+      const byOrg = x.localeCompare(y, "th");
+      if (byOrg !== 0) return byOrg;
+    }
+    return a.order - b.order;
+  });
+}
+
 /** Values for every WP07 tag. Pure; null/undefined become "", dates are DD/MM/YYYY พ.ศ. */
 export function meetingDocData(m: MeetingDocSource): Record<string, unknown> {
-  const attendees = byOrder(m.attendees);
+  const attendees = sortAttendees(m.attendees);
   const items = (kind: MeetingItemKind) => byOrder(m.items.filter((i) => i.kind === kind));
   const textList = (kind: MeetingItemKind) => items(kind).map((i) => ({ text: i.text }));
   return {

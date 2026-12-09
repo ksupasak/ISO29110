@@ -226,6 +226,8 @@ function AttendeeFields({ v, attendee, members }: { v: Record<string, string>; a
   const [position, setPosition] = useState(init("position"));
   const [organization, setOrganization] = useState(init("organization"));
   const [projectRole, setProjectRole] = useState(init("projectRole"));
+  // A member who has an organization is always listed under it: the record shows that name, not typed text.
+  const linkedOrganization = members.find((x) => x.userId === userId)?.organization || "";
   return (
     <>
       <FloatingSelect
@@ -251,7 +253,13 @@ function AttendeeFields({ v, attendee, members }: { v: Record<string, string>; a
       </FloatingSelect>
       <FloatingField id="fullName" label="ชื่อ-สกุล" required={!userId} value={fullName} onChange={(e) => setFullName(e.target.value)} />
       <FloatingField id="position" label="ตำแหน่ง" value={position} onChange={(e) => setPosition(e.target.value)} />
-      <FloatingField id="organization" label="หน่วยงาน" value={organization} onChange={(e) => setOrganization(e.target.value)} />
+      <FloatingField
+        id="organization"
+        label={linkedOrganization ? "หน่วยงาน (ตามหน่วยงานของผู้ใช้)" : "หน่วยงาน"}
+        value={linkedOrganization || organization}
+        readOnly={!!linkedOrganization}
+        onChange={(e) => setOrganization(e.target.value)}
+      />
       <FloatingField id="projectRole" label="บทบาทในโครงการ" value={projectRole} onChange={(e) => setProjectRole(e.target.value)} />
       <FloatingSelect id="present" label="การเข้าร่วม" defaultValue={v.present ?? (attendee && !attendee.present ? "false" : "true")}>
         <option value="true">เข้าร่วม</option>
