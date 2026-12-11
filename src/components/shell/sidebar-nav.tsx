@@ -35,7 +35,7 @@ export function SidebarNav({ isAdmin, onNavigate }: { isAdmin: boolean; onNaviga
 export function SidebarBrand({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <Link href="/" className="sidebar-brand" onClick={onNavigate}>
-      <Image className="brand-mark" src="/brand/esm-icon.svg" alt="" width={36} height={36} unoptimized priority />
+      <Image className="brand-mark" src="/brand/esm-icon.png" alt="" width={36} height={36} unoptimized priority />
       <span>
         <span className="sidebar-brand-name">ESM Project</span>
         <span className="sidebar-brand-sub">ISO/IEC 29110</span>
